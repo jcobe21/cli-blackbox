@@ -1,0 +1,98 @@
+# Event schema — `events.jsonl`
+
+> Status: **DRAFT v1**, pending approval. Once M1 ships, this is a public contract:
+> changes must be additive or come with a migration.
+
+Each session directory contains an `events.jsonl` file: one JSON object per line,
+appended and flushed as each event happens. The file is never rewritten, so a crash
+can at most cut off the last line. Readers must skip an incomplete final line.
+
+## Common envelope
+
+Every event has these fields:
+
+| Field            | Type    | Meaning                                                         |
+|------------------|---------|-----------------------------------------------------------------|
+| `schema_version` | integer | Schema version of this event. Currently `1`.                    |
+| `seq`            | integer | Starts at `0`, +1 per event within the session. No gaps.        |
+| `ts`             | string  | When the event was written. RFC 3339, UTC, microseconds.        |
+| `type`           | string  | One of the event types below.                                   |
+
+## Event types
+
+### `session_start`
+Always the first event (`seq` 0).
+
+| Field        | Type   | Meaning                                  |
+|--------------|--------|------------------------------------------|
+| `title`      | string | Title given to `bb start`.               |
+| `shell`      | string | Shell that was launched, e.g. `/bin/bash`. |
+| `cwd`        | string | Directory where the session started.     |
+| `bb_version` | string | Version of `bb` that recorded it.        |
+
+### `command`
+Written when a command **finishes**, since only then are all its fields known.
+
+| Field        | Type            | Meaning                                                    |
+|--------------|-----------------|------------------------------------------------------------|
+| `cmd`        | string          | Command line as typed.                                     |
+| `cwd`        | string          | Working directory when the command started.                |
+| `started_at` | string          | RFC 3339 UTC.                                              |
+| `ended_at`   | string          | RFC 3339 UTC.                                              |
+| `exit_code`  | integer \| null | Exit status; `null` if it couldn't be determined.          |
+| `output`     | object          | `{ "offset": int, "len": int }`: byte range in `output.raw`. |
+
+### `note`
+| Field  | Type   | Meaning                      |
+|--------|--------|------------------------------|
+| `text` | string | Text passed to `bb note`.    |
+
+### `attachment`
+| Field           | Type    | Meaning                                                  |
+|-----------------|---------|----------------------------------------------------------|
+| `original_path` | string  | Absolute path of the file the user attached.             |
+| `stored_as`     | string  | Path relative to the session dir, e.g. `attachments/scope.png`. |
+| `size_bytes`    | integer | Size of the copied file.                                 |
+
+### `session_end`
+Always the last event of a cleanly finished session. If it's missing, the session
+crashed or was killed; it's still readable.
+
+| Field       | Type            | Meaning                                       |
+|-------------|-----------------|-----------------------------------------------|
+| `exit_code` | integer \| null | Exit status of the recorded shell.            |
+
+### `marker_error`
+Shell-integration markers that couldn't be parsed. Recorded instead of dropped,
+so recording problems show up in the timeline.
+
+| Field    | Type   | Meaning                                         |
+|----------|--------|-------------------------------------------------|
+| `detail` | string | What went wrong.                                |
+| `raw`    | string | Offending marker bytes (lossy UTF-8, truncated). |
+
+## Example
+
+```jsonl
+{"schema_version":1,"seq":0,"ts":"2026-10-16T18:02:11.120384Z","type":"session_start","title":"Checkout API test fails","shell":"/bin/bash","cwd":"/home/user/lab","bb_version":"0.1.0"}
+{"schema_version":1,"seq":1,"ts":"2026-10-16T18:02:15.004211Z","type":"command","cmd":"dmesg | tail","cwd":"/home/user/lab","started_at":"2026-10-16T18:02:14.950002Z","ended_at":"2026-10-16T18:02:15.003990Z","exit_code":0,"output":{"offset":512,"len":2048}}
+{"schema_version":1,"seq":2,"ts":"2026-10-16T18:03:40.551870Z","type":"note","text":"restarted the db, now tests pass"}
+{"schema_version":1,"seq":3,"ts":"2026-10-16T18:09:02.000110Z","type":"session_end","exit_code":0}
+```
+
+## Compatibility rules
+
+- Readers **ignore unknown fields** and **skip unknown event types** (with a warning).
+- Adding an optional field or a new event type is additive: `schema_version` stays.
+- Removing or renaming a field, or changing its type or meaning, is breaking:
+  bump `schema_version` and ship a migration that reads the old version.
+
+## Open points (to settle before M1)
+
+1. **Commands cut off by a crash.** A `command` event is only written when the command
+   ends. If the session dies mid-command, the command's output is still in `output.raw`,
+   but no event points to it. Options: (a) accept that; (b) also write a `command_start`
+   event, so the report can show "started, never finished".
+2. **Inline output excerpt.** The design mentions a capped inline copy of each command's
+   output. It's left out for now: `bb show` can read the byte range from `output.raw`.
+   Adding it later is additive.
