@@ -1,8 +1,10 @@
 [package]
-name = "blackbox"
+name = "cli-blackbox"
 version = "0.1.0"
 edition = "2021"
 description = "A flight recorder for technical terminal sessions"
+license = "MIT OR Apache-2.0"
+rust-version = "1.85"
 publish = false
 
 [[bin]]
