@@ -1,7 +1,7 @@
 # Event schema — `events.jsonl`
 
-> Status: **DRAFT v1**, pending approval. Once M1 ships, this is a public contract:
-> changes must be additive or come with a migration.
+> Status: **v1, approved 2026-10-16.** This is a public contract: changes must be
+> additive or come with a migration.
 
 Each session directory contains an `events.jsonl` file: one JSON object per line,
 appended and flushed as each event happens. The file is never rewritten, so a crash
@@ -30,11 +30,26 @@ Always the first event (`seq` 0).
 | `cwd`        | string | Directory where the session started.     |
 | `bb_version` | string | Version of `bb` that recorded it.        |
 
+### `command_start`
+Written as soon as a command begins, so a command still running when the session
+dies stays in the timeline (see [ADR 001](decisions/001-command-start-event.md)).
+
+| Field           | Type    | Meaning                                                  |
+|-----------------|---------|----------------------------------------------------------|
+| `cmd`           | string  | Command line as typed.                                   |
+| `cwd`           | string  | Working directory when the command started.              |
+| `started_at`    | string  | RFC 3339 UTC.                                            |
+| `output_offset` | integer | Byte offset in `output.raw` where this command's output begins. |
+
+A `command_start` without a matching `command` means the command never finished.
+Its output runs from `output_offset` to the next `command_start` or the end of `output.raw`.
+
 ### `command`
 Written when a command **finishes**, since only then are all its fields known.
 
 | Field        | Type            | Meaning                                                    |
 |--------------|-----------------|------------------------------------------------------------|
+| `start_seq`  | integer         | `seq` of the matching `command_start`.                     |
 | `cmd`        | string          | Command line as typed.                                     |
 | `cwd`        | string          | Working directory when the command started.                |
 | `started_at` | string          | RFC 3339 UTC.                                              |
@@ -75,9 +90,10 @@ so recording problems show up in the timeline.
 
 ```jsonl
 {"schema_version":1,"seq":0,"ts":"2026-10-16T18:02:11.120384Z","type":"session_start","title":"Checkout API test fails","shell":"/bin/bash","cwd":"/home/user/lab","bb_version":"0.1.0"}
-{"schema_version":1,"seq":1,"ts":"2026-10-16T18:02:15.004211Z","type":"command","cmd":"dmesg | tail","cwd":"/home/user/lab","started_at":"2026-10-16T18:02:14.950002Z","ended_at":"2026-10-16T18:02:15.003990Z","exit_code":0,"output":{"offset":512,"len":2048}}
-{"schema_version":1,"seq":2,"ts":"2026-10-16T18:03:40.551870Z","type":"note","text":"restarted the db, now tests pass"}
-{"schema_version":1,"seq":3,"ts":"2026-10-16T18:09:02.000110Z","type":"session_end","exit_code":0}
+{"schema_version":1,"seq":1,"ts":"2026-10-16T18:02:14.950120Z","type":"command_start","cmd":"dmesg | tail","cwd":"/home/user/lab","started_at":"2026-10-16T18:02:14.950002Z","output_offset":512}
+{"schema_version":1,"seq":2,"ts":"2026-10-16T18:02:15.004211Z","type":"command","start_seq":1,"cmd":"dmesg | tail","cwd":"/home/user/lab","started_at":"2026-10-16T18:02:14.950002Z","ended_at":"2026-10-16T18:02:15.003990Z","exit_code":0,"output":{"offset":512,"len":2048}}
+{"schema_version":1,"seq":3,"ts":"2026-10-16T18:03:40.551870Z","type":"note","text":"restarted the db, now tests pass"}
+{"schema_version":1,"seq":4,"ts":"2026-10-16T18:09:02.000110Z","type":"session_end","exit_code":0}
 ```
 
 ## Compatibility rules
@@ -87,12 +103,7 @@ so recording problems show up in the timeline.
 - Removing or renaming a field, or changing its type or meaning, is breaking:
   bump `schema_version` and ship a migration that reads the old version.
 
-## Open points (to settle before M1)
+## Possible additions
 
-1. **Commands cut off by a crash.** A `command` event is only written when the command
-   ends. If the session dies mid-command, the command's output is still in `output.raw`,
-   but no event points to it. Options: (a) accept that; (b) also write a `command_start`
-   event, so the report can show "started, never finished".
-2. **Inline output excerpt.** The design mentions a capped inline copy of each command's
-   output. It's left out for now: `bb show` can read the byte range from `output.raw`.
-   Adding it later is additive.
+- **Inline output excerpt** on `command` (a capped copy of the output). Left out for
+  now because `bb show` can read the byte range from `output.raw`. Adding it would be additive.
