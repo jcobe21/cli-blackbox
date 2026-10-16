@@ -15,5 +15,5 @@ fn main() -> anyhow::Result<()> {
         Command::Show { .. } => "show",
         Command::Report { .. } => "report",
     };
-    bail!("`bb {name}` is not implemented yet")
+    bail!("`bbx {name}` is not implemented yet")
 }

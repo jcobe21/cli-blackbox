@@ -25,10 +25,10 @@ Always the first event (`seq` 0).
 
 | Field        | Type   | Meaning                                  |
 |--------------|--------|------------------------------------------|
-| `title`      | string | Title given to `bb start`.               |
+| `title`      | string | Title given to `bbx start`.               |
 | `shell`      | string | Shell that was launched, e.g. `/bin/bash`. |
 | `cwd`        | string | Directory where the session started.     |
-| `bb_version` | string | Version of `bb` that recorded it.        |
+| `bbx_version` | string | Version of `bbx` that recorded it.        |
 
 ### `command_start`
 Written as soon as a command begins, so a command still running when the session
@@ -60,7 +60,7 @@ Written when a command **finishes**, since only then are all its fields known.
 ### `note`
 | Field  | Type   | Meaning                      |
 |--------|--------|------------------------------|
-| `text` | string | Text passed to `bb note`.    |
+| `text` | string | Text passed to `bbx note`.    |
 
 ### `attachment`
 | Field           | Type    | Meaning                                                  |
@@ -89,7 +89,7 @@ so recording problems show up in the timeline.
 ## Example
 
 ```jsonl
-{"schema_version":1,"seq":0,"ts":"2026-10-16T18:02:11.120384Z","type":"session_start","title":"Checkout API test fails","shell":"/bin/bash","cwd":"/home/user/lab","bb_version":"0.1.0"}
+{"schema_version":1,"seq":0,"ts":"2026-10-16T18:02:11.120384Z","type":"session_start","title":"Checkout API test fails","shell":"/bin/bash","cwd":"/home/user/lab","bbx_version":"0.1.0"}
 {"schema_version":1,"seq":1,"ts":"2026-10-16T18:02:14.950120Z","type":"command_start","cmd":"dmesg | tail","cwd":"/home/user/lab","started_at":"2026-10-16T18:02:14.950002Z","output_offset":512}
 {"schema_version":1,"seq":2,"ts":"2026-10-16T18:02:15.004211Z","type":"command","start_seq":1,"cmd":"dmesg | tail","cwd":"/home/user/lab","started_at":"2026-10-16T18:02:14.950002Z","ended_at":"2026-10-16T18:02:15.003990Z","exit_code":0,"output":{"offset":512,"len":2048}}
 {"schema_version":1,"seq":3,"ts":"2026-10-16T18:03:40.551870Z","type":"note","text":"restarted the db, now tests pass"}
@@ -106,4 +106,4 @@ so recording problems show up in the timeline.
 ## Possible additions
 
 - **Inline output excerpt** on `command` (a capped copy of the output). Left out for
-  now because `bb show` can read the byte range from `output.raw`. Adding it would be additive.
+  now because `bbx show` can read the byte range from `output.raw`. Adding it would be additive.

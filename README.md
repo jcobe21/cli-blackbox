@@ -2,20 +2,20 @@
 
 A flight recorder for technical terminal sessions.
 
-Start a recording, work as usual, and `bb` keeps track of what happened: commands,
+Start a recording, work as usual, and `bbx` keeps track of what happened: commands,
 their output, exit codes, timing, your notes and attached files. Afterwards it
 produces a readable, reproducible report.
 
 > **Status:** early development (milestone M0: skeleton). Nothing is recorded yet.
 
 ```bash
-bb start "Checkout API test fails"   # opens a recorded shell
-bb note "restarted the db, now tests pass"
-bb attach ./scope_capture.png
+bbx start "Checkout API test fails"   # opens a recorded shell
+bbx note "restarted the db, now tests pass"
+bbx attach ./scope_capture.png
 exit
-bb list
-bb show <id>
-bb report <id>
+bbx list
+bbx show <id>
+bbx report <id>
 ```
 
 ## Principles
@@ -30,7 +30,7 @@ bb report <id>
 
 ```bash
 cargo build --release --target x86_64-unknown-linux-musl
-# binary: target/x86_64-unknown-linux-musl/release/bb
+# binary: target/x86_64-unknown-linux-musl/release/bbx
 ```
 
 Before submitting a change, run `scripts/check.sh` (formatting, lints, tests).

@@ -9,7 +9,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 
 /// A flight recorder for technical terminal sessions.
 #[derive(Debug, Parser)]
-#[command(name = "bb", version, about, long_about = None)]
+#[command(name = "bbx", version, about, long_about = None)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -36,12 +36,12 @@ pub enum Command {
     List,
     /// Show the timeline of a session.
     Show {
-        /// Session id (as printed by `bb list`).
+        /// Session id (as printed by `bbx list`).
         id: String,
     },
     /// Generate a Markdown report for a session.
     Report {
-        /// Session id (as printed by `bb list`).
+        /// Session id (as printed by `bbx list`).
         id: String,
         /// Optionally enrich the report with an LLM. Without this flag the
         /// report is fully deterministic and nothing leaves the machine.
@@ -71,7 +71,7 @@ mod tests {
 
     #[test]
     fn report_parses_llm_flag() {
-        let cli = Cli::try_parse_from(["bb", "report", "abc", "--llm", "ollama"]).unwrap();
+        let cli = Cli::try_parse_from(["bbx", "report", "abc", "--llm", "ollama"]).unwrap();
         match cli.command {
             Command::Report { id, llm } => {
                 assert_eq!(id, "abc");

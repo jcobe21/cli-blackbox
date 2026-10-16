@@ -1,16 +1,17 @@
-//! End-to-end checks of the `bb` binary's argument surface.
+//! End-to-end checks of the `bbx` binary's argument surface.
 
 use assert_cmd::Command;
 use predicates::prelude::*;
 
-fn bb() -> Command {
-    Command::cargo_bin("bb").unwrap()
+fn bbx() -> Command {
+    Command::cargo_bin("bbx").unwrap()
 }
 
 #[test]
 fn help_lists_all_subcommands() {
     for sub in ["start", "note", "attach", "list", "show", "report"] {
-        bb().arg("--help")
+        bbx()
+            .arg("--help")
             .assert()
             .success()
             .stdout(predicate::str::contains(sub));
@@ -19,20 +20,22 @@ fn help_lists_all_subcommands() {
 
 #[test]
 fn version_flag_works() {
-    bb().arg("--version")
+    bbx()
+        .arg("--version")
         .assert()
         .success()
-        .stdout(predicate::str::starts_with("bb "));
+        .stdout(predicate::str::starts_with("bbx "));
 }
 
 #[test]
 fn missing_subcommand_is_an_error() {
-    bb().assert().failure();
+    bbx().assert().failure();
 }
 
 #[test]
 fn stubbed_subcommand_fails_clearly() {
-    bb().arg("list")
+    bbx()
+        .arg("list")
         .assert()
         .failure()
         .stderr(predicate::str::contains("not implemented yet"));
@@ -40,7 +43,8 @@ fn stubbed_subcommand_fails_clearly() {
 
 #[test]
 fn unknown_llm_provider_is_rejected() {
-    bb().args(["report", "x", "--llm", "openai"])
+    bbx()
+        .args(["report", "x", "--llm", "openai"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("invalid value"));
