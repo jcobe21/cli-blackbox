@@ -1,0 +1,24 @@
+[package]
+name = "blackbox"
+version = "0.1.0"
+edition = "2021"
+description = "A flight recorder for technical terminal sessions"
+publish = false
+
+[[bin]]
+name = "bb"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+clap = { version = "4.6.7", features = ["derive"] }
+
+[dev-dependencies]
+assert_cmd = "2.2.2"
+predicates = "3.1.4"
+
+[profile.release]
+# Small, self-contained binary for copying onto locked-down servers.
+strip = true
+lto = true
+codegen-units = 1
