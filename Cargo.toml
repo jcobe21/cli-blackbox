@@ -14,10 +14,19 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.104"
 clap = { version = "4.6.7", features = ["derive"] }
+directories = "6.0.0"
+portable-pty = "0.9.0"
+rustix = { version = "1.1.5", features = ["termios", "system", "rand", "process", "stdio"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+signal-hook = "0.4.5"
+time = { version = "0.3.45", features = ["formatting", "parsing", "macros", "serde", "local-offset"] }
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
+insta = "1.49.0"
 predicates = "3.1.4"
+tempfile = "3.27.0"
 
 [profile.release]
 # Small, self-contained binary for copying onto locked-down servers.
