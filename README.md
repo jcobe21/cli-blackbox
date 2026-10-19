@@ -38,6 +38,7 @@ Before submitting a change, run `scripts/check.sh` (formatting, lints, tests).
 ## Documentation
 
 - [Event schema](docs/event-schema.md): the on-disk session format (a public contract).
+- [Use cases](docs/use-cases.md): real situations that guide the design.
 - [Design decisions](docs/decisions/).
 
 ## License
