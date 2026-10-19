@@ -1,0 +1,358 @@
+//! `bbx start`: runs the user's shell inside a PTY, shows its output as if
+//! nothing were in between, and records everything into a session directory.
+//!
+//! Threads:
+//! - input: stdin → PTY (keystrokes, untouched);
+//! - reader: PTY → channel (blocking reads);
+//! - signals: SIGWINCH resizes the PTY; SIGTERM/SIGHUP end the shell cleanly;
+//! - main: channel → screen + `output.raw` + events, until the shell exits.
+
+mod hooks;
+mod terminal;
+
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+use anyhow::{bail, Context, Result};
+use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty};
+use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
+use signal_hook::iterator::Signals;
+use time::OffsetDateTime;
+
+use crate::parser::{MarkerScanner, Piece, Tracker};
+use crate::store::{self, EventKind, EventLog, Meta, Timestamp, SCHEMA_VERSION};
+
+/// Set inside a recorded shell to the session id. Used to refuse nested
+/// recordings, and available to prompts that want to show "recording".
+pub const SESSION_ENV: &str = "BBX_SESSION_ID";
+
+/// How often the main loop checks whether the shell has exited.
+const POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// After the shell exits, how long to wait for the last output. Background
+/// jobs that outlive the shell can keep the PTY open forever, so we don't
+/// wait for end-of-file.
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// Records an interactive session titled `title`. Returns the shell's exit
+/// code, which `bbx` then exits with.
+pub fn start(title: &str) -> Result<i32> {
+    if let Some(id) = std::env::var_os(SESSION_ENV) {
+        bail!(
+            "already recording session {}; nested recordings aren't supported",
+            id.to_string_lossy()
+        );
+    }
+    if !terminal::is_terminal() {
+        bail!("`bbx start` needs an interactive terminal");
+    }
+    let shell = bash_path()?;
+    // Must be read before any thread exists: the local time zone can't be
+    // determined safely in a multi-threaded process.
+    let local_start = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
+
+    let cwd = std::env::current_dir().context("reading the current directory")?;
+    let sessions_dir = store::sessions_dir(&store::data_dir()?);
+    let session = store::create_session_dir(&sessions_dir, title, local_start)?;
+    let mut meta = Meta {
+        schema_version: SCHEMA_VERSION,
+        title: title.to_string(),
+        host: rustix::system::uname()
+            .nodename()
+            .to_string_lossy()
+            .into_owned(),
+        user: user_name(),
+        shell: shell.to_string_lossy().into_owned(),
+        cwd: cwd.to_string_lossy().into_owned(),
+        started_at: Timestamp::from_datetime(local_start),
+        ended_at: None,
+    };
+    meta.write(&session.path)?;
+    let mut log = EventLog::create(&session.path.join(store::EVENTS_FILE))?;
+    let raw_path = session.path.join(store::OUTPUT_FILE);
+    let raw = OpenOptions::new()
+        .append(true)
+        .create_new(true)
+        .open(&raw_path)
+        .with_context(|| format!("creating {}", raw_path.display()))?;
+    log.append(EventKind::SessionStart {
+        title: title.to_string(),
+        shell: meta.shell.clone(),
+        cwd: meta.cwd.clone(),
+        bbx_version: env!("CARGO_PKG_VERSION").to_string(),
+    })?;
+
+    let nonce = hooks::new_nonce()?;
+    let rcfile = hooks::RcFile::create_bash(&nonce)?;
+
+    let pair = native_pty_system()
+        .openpty(terminal::size().unwrap_or_default())
+        .context("opening a pseudo-terminal")?;
+    let mut cmd = CommandBuilder::new(&shell);
+    cmd.arg("--rcfile");
+    cmd.arg(rcfile.path());
+    cmd.arg("-i");
+    cmd.cwd(&cwd);
+    cmd.env(SESSION_ENV, &session.id);
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .with_context(|| format!("starting {}", shell.display()))?;
+    // Our copy of the slave side must go, or we'd never see end-of-file.
+    drop(pair.slave);
+    let reader = pair.master.try_clone_reader()?;
+    let writer = pair.master.take_writer()?;
+
+    eprintln!(
+        "bbx: recording \"{title}\" (session {}). Type `exit` to stop.",
+        session.id
+    );
+    let raw_mode = terminal::RawMode::enable()?;
+
+    let signals =
+        Signals::new([SIGWINCH, SIGTERM, SIGHUP]).context("installing signal handlers")?;
+    let signals_handle = signals.handle();
+    let signal_thread = {
+        let master = pair.master;
+        let killer = child.clone_killer();
+        thread::spawn(move || handle_signals(signals, master, killer))
+    };
+    thread::spawn(move || forward_input(writer));
+    let chunks = spawn_reader(reader);
+
+    let mut recording = Recording {
+        scanner: MarkerScanner::new(&nonce),
+        tracker: Tracker::new(),
+        log,
+        raw,
+        screen: io::stdout(),
+        first_error: None,
+    };
+    let status = recording.pump(&chunks, &mut *child)?;
+    recording.finish();
+
+    signals_handle.close();
+    let _ = signal_thread.join();
+    drop(raw_mode);
+    drop(rcfile);
+
+    // A shell killed by a signal has no exit code.
+    let exit_code = match status.signal() {
+        Some(_) => None,
+        None => i32::try_from(status.exit_code()).ok(),
+    };
+    recording.record(|log| log.append(EventKind::SessionEnd { exit_code }));
+    meta.ended_at = Some(Timestamp::now());
+    if let Err(err) = meta.write(&session.path) {
+        recording.first_error.get_or_insert(err);
+    }
+
+    match recording.first_error {
+        None => eprintln!("bbx: session saved to {}", session.path.display()),
+        Some(err) => eprintln!(
+            "bbx: warning: the recording in {} may be incomplete: {err:#}",
+            session.path.display()
+        ),
+    }
+    Ok(exit_code.unwrap_or(1))
+}
+
+/// Everything the main loop writes to.
+struct Recording {
+    scanner: MarkerScanner,
+    tracker: Tracker,
+    log: EventLog,
+    raw: File,
+    screen: io::Stdout,
+    /// A failing disk must not break the user's shell: we keep going, show
+    /// the output, and report the first recording error at the end.
+    first_error: Option<anyhow::Error>,
+}
+
+impl Recording {
+    /// Moves output from the PTY to the screen and the session until the
+    /// shell exits; returns its exit status.
+    fn pump(
+        &mut self,
+        chunks: &Receiver<Vec<u8>>,
+        child: &mut dyn portable_pty::Child,
+    ) -> Result<portable_pty::ExitStatus> {
+        loop {
+            match chunks.recv_timeout(POLL_INTERVAL) {
+                Ok(chunk) => self.handle_chunk(&chunk),
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => {
+                    if child.try_wait()?.is_some() {
+                        break;
+                    }
+                }
+            }
+        }
+        // The shell is gone (or the PTY closed): collect what's left.
+        while let Ok(chunk) = chunks.recv_timeout(DRAIN_TIMEOUT) {
+            self.handle_chunk(&chunk);
+        }
+        child.wait().context("waiting for the shell to exit")
+    }
+
+    fn handle_chunk(&mut self, chunk: &[u8]) {
+        let mut pieces = Vec::new();
+        self.scanner.feed(chunk, &mut pieces);
+        self.handle_pieces(pieces);
+    }
+
+    fn finish(&mut self) {
+        let mut pieces = Vec::new();
+        self.scanner.finish(&mut pieces);
+        self.handle_pieces(pieces);
+    }
+
+    fn handle_pieces(&mut self, pieces: Vec<Piece>) {
+        for piece in pieces {
+            match piece {
+                Piece::Output(bytes) => {
+                    // The screen comes first: the user must never wait for
+                    // the disk. Errors here mean the terminal went away
+                    // (e.g. SSH dropped); recording continues regardless.
+                    let _ = self.screen.write_all(&bytes);
+                    let _ = self.screen.flush();
+                    let result = self.raw.write_all(&bytes).context("writing output.raw");
+                    self.note_error(result);
+                    self.tracker.output(bytes.len());
+                }
+                Piece::Marker(marker) => {
+                    let result = self.tracker.marker(marker, Timestamp::now(), &mut self.log);
+                    self.note_error(result);
+                }
+                Piece::Error { detail, raw } => {
+                    let result = self
+                        .tracker
+                        .error(detail, &raw, Timestamp::now(), &mut self.log);
+                    self.note_error(result);
+                }
+            }
+        }
+    }
+
+    fn record(&mut self, write: impl FnOnce(&mut EventLog) -> Result<u64>) {
+        let result = write(&mut self.log).map(drop);
+        self.note_error(result);
+    }
+
+    fn note_error(&mut self, result: Result<()>) {
+        if let Err(err) = result {
+            self.first_error.get_or_insert(err);
+        }
+    }
+}
+
+/// Reads the PTY on its own thread, so the main loop can notice the shell
+/// exiting even while no output arrives.
+fn spawn_reader(mut reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let mut buf = [0u8; 16 * 1024];
+        loop {
+            match reader.read(&mut buf) {
+                // EOF, or EIO once the shell's side of the PTY is closed.
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(buf[..n].to_vec()).is_err() {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+    });
+    rx
+}
+
+/// Copies keystrokes to the shell. Ends when stdin closes, which (through
+/// the PTY writer's drop) sends end-of-file to the shell.
+fn forward_input(mut writer: Box<dyn Write + Send>) {
+    let mut stdin = io::stdin().lock();
+    let mut buf = [0u8; 4096];
+    loop {
+        match stdin.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                if writer
+                    .write_all(&buf[..n])
+                    .and_then(|()| writer.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+fn handle_signals(
+    mut signals: Signals,
+    master: Box<dyn MasterPty + Send>,
+    mut killer: Box<dyn ChildKiller + Send + Sync>,
+) {
+    for signal in signals.forever() {
+        match signal {
+            SIGWINCH => {
+                if let Some(size) = terminal::size() {
+                    let _ = master.resize(size);
+                }
+            }
+            // Asked to stop (or the terminal hung up): hang up the shell like
+            // a closing terminal would, so the session still ends cleanly
+            // and the terminal gets restored.
+            _ => {
+                let _ = killer.kill();
+            }
+        }
+    }
+}
+
+/// bbx only has bash hooks so far, so `$SHELL` must be bash.
+fn bash_path() -> Result<PathBuf> {
+    let shell = std::env::var_os("SHELL")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/bin/bash"));
+    if is_bash(&shell) {
+        Ok(shell)
+    } else {
+        bail!(
+            "only bash is supported for now, but $SHELL is {}. Try: SHELL=$(command -v bash) bbx start ...",
+            shell.display()
+        )
+    }
+}
+
+fn is_bash(shell: &Path) -> bool {
+    shell.file_name() == Some(&OsString::from("bash"))
+}
+
+fn user_name() -> String {
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| rustix::process::getuid().as_raw().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_bash() {
+        assert!(is_bash(Path::new("/bin/bash")));
+        assert!(is_bash(Path::new("/usr/local/bin/bash")));
+        assert!(!is_bash(Path::new("/bin/zsh")));
+        assert!(!is_bash(Path::new("/bin/bashful")));
+    }
+}

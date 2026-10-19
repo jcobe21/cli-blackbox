@@ -1,0 +1,9 @@
+---
+source: src/parser.rs
+expression: "describe(&scan(&[&sample_stream()]))"
+---
+output  "$ "
+marker  CommandStart { cmd: "echo hi; ls \\", cwd: "/home/user" }
+output  "hi\r\n\u{1b}[31mred\u{1b}[0m\r\n"
+marker  CommandEnd { exit_code: Some(0) }
+output  "$ "

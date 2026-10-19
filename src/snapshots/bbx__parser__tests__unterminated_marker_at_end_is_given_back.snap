@@ -1,0 +1,7 @@
+---
+source: src/parser.rs
+expression: "describe(&scan(&[stream.as_bytes()]))"
+---
+output  "ok"
+error   stream ended inside a marker: "\u{1b}]6973;0123abcd;C;sleep"
+output  "\u{1b}]6973;0123abcd;C;sleep"

@@ -35,7 +35,7 @@ fn missing_subcommand_is_an_error() {
 #[test]
 fn stubbed_subcommand_fails_clearly() {
     bbx()
-        .arg("list")
+        .args(["show", "x"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("not implemented yet"));

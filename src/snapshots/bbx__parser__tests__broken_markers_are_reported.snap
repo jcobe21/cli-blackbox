@@ -1,0 +1,7 @@
+---
+source: src/parser.rs
+expression: "describe(&scan(&[&stream]))"
+---
+error   unknown marker kind "Z" with 1 field(s): "\u{1b}]6973;0123abcd;Z;what\u{7}"
+error   invalid escape in marker field: "\u{1b}]6973;0123abcd;C;bad\\xzz;/\u{7}"
+marker  CommandEnd { exit_code: None }

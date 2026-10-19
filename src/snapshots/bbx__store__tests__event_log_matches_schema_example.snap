@@ -1,0 +1,6 @@
+---
+source: src/store.rs
+expression: "fs::read_to_string(&path).unwrap()"
+---
+{"schema_version":1,"seq":0,"ts":"2026-10-16T18:03:40.551870Z","type":"note","text":"restarted the db, now tests pass"}
+{"schema_version":1,"seq":1,"ts":"2026-10-16T18:09:02.000110Z","type":"session_end","exit_code":0}

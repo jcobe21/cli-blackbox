@@ -1,0 +1,136 @@
+//! Terminal rendering of recorded sessions.
+
+use std::io::Write;
+
+use anyhow::Result;
+use time::format_description::BorrowedFormatItem;
+use time::macros::format_description;
+use time::UtcOffset;
+
+use crate::store::{self, EventKind, Meta, SessionDir};
+
+/// One row of `bbx list`.
+#[derive(Debug, PartialEq, Eq)]
+struct Row {
+    id: String,
+    started: String,
+    duration: String,
+    commands: String,
+    title: String,
+}
+
+/// Prints one line per session, oldest first. A damaged session is still
+/// listed (with `?` where data is missing) so it can be found and inspected.
+pub fn list(out: &mut impl Write, sessions: &[SessionDir], local: UtcOffset) -> Result<()> {
+    if sessions.is_empty() {
+        writeln!(
+            out,
+            "No sessions yet. Start one with: bbx start \"<title>\""
+        )?;
+        return Ok(());
+    }
+    let rows: Vec<Row> = sessions.iter().map(|s| row(s, local)).collect();
+    let header = Row {
+        id: "ID".into(),
+        started: "STARTED".into(),
+        duration: "DURATION".into(),
+        commands: "CMDS".into(),
+        title: "TITLE".into(),
+    };
+    let width = |f: fn(&Row) -> &str| {
+        rows.iter()
+            .chain([&header])
+            .map(|r| f(r).chars().count())
+            .max()
+            .unwrap_or(0)
+    };
+    let (w_id, w_started, w_duration, w_commands) = (
+        width(|r| &r.id),
+        width(|r| &r.started),
+        width(|r| &r.duration),
+        width(|r| &r.commands),
+    );
+    for r in [&header].into_iter().chain(&rows) {
+        writeln!(
+            out,
+            "{:w_id$}  {:w_started$}  {:>w_duration$}  {:>w_commands$}  {}",
+            r.id, r.started, r.duration, r.commands, r.title
+        )?;
+    }
+    Ok(())
+}
+
+fn row(session: &SessionDir, local: UtcOffset) -> Row {
+    const STARTED_FORMAT: &[BorrowedFormatItem<'static>] =
+        format_description!("[year]-[month]-[day] [hour]:[minute]");
+
+    let meta = Meta::read(&session.path).ok();
+    let commands = store::read_events(&session.path.join(store::EVENTS_FILE))
+        .map(|read| {
+            read.events
+                .iter()
+                .filter(|e| matches!(e.kind, EventKind::CommandStart { .. }))
+                .count()
+                .to_string()
+        })
+        .unwrap_or_else(|_| "?".into());
+    let (started, duration, title) = match &meta {
+        Some(meta) => (
+            meta.started_at
+                .datetime()
+                .to_offset(local)
+                .format(STARTED_FORMAT)
+                .unwrap_or_else(|_| "?".into()),
+            match meta.ended_at {
+                Some(end) => format_duration(end.datetime() - meta.started_at.datetime()),
+                // Still recording, or the recorder was killed.
+                None => "unfinished".into(),
+            },
+            meta.title.clone(),
+        ),
+        None => ("?".into(), "?".into(), "(meta.json unreadable)".into()),
+    };
+    Row {
+        id: session.id.clone(),
+        started,
+        duration,
+        commands,
+        title,
+    }
+}
+
+/// Short human duration: `45s`, `12m 05s`, `3h 02m`.
+fn format_duration(d: time::Duration) -> String {
+    let secs = d.whole_seconds().max(0);
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+    if h > 0 {
+        format!("{h}h {m:02}m")
+    } else if m > 0 {
+        format!("{m}m {s:02}s")
+    } else {
+        format!("{s}s")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_are_compact() {
+        assert_eq!(format_duration(time::Duration::seconds(45)), "45s");
+        assert_eq!(format_duration(time::Duration::seconds(725)), "12m 05s");
+        assert_eq!(
+            format_duration(time::Duration::seconds(3 * 3600 + 125)),
+            "3h 02m"
+        );
+        assert_eq!(format_duration(time::Duration::seconds(-5)), "0s");
+    }
+
+    #[test]
+    fn empty_list_says_how_to_start() {
+        let mut out = Vec::new();
+        list(&mut out, &[], UtcOffset::UTC).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("bbx start"));
+    }
+}

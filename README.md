@@ -6,7 +6,8 @@ Start a recording, work as usual, and `bbx` keeps track of what happened: comman
 their output, exit codes, timing, your notes and attached files. Afterwards it
 produces a readable, reproducible report.
 
-> **Status:** early development (milestone M0: skeleton). Nothing is recorded yet.
+> **Status:** early development (milestone M1). `bbx start` records bash sessions and
+> `bbx list` shows them; notes, viewing and reports come next. bash only for now.
 
 ```bash
 bbx start "Checkout API test fails"   # opens a recorded shell
@@ -26,6 +27,10 @@ bbx report <id>
 - **Privacy by default:** secrets are redacted before anything leaves the machine.
 - **Single static binary:** copy it to `~/bin`, no root or dependencies needed.
 
+Sessions are stored in `~/.local/share/cli-blackbox/sessions/`; set `BBX_DATA_DIR`
+to use another directory. If `bbx` is ever killed with `kill -9`, it can't restore
+your terminal: type `reset` and press Enter.
+
 ## Building
 
 ```bash
@@ -37,7 +42,8 @@ Before submitting a change, run `scripts/check.sh` (formatting, lints, tests).
 
 ## Documentation
 
-- [Event schema](docs/event-schema.md): the on-disk session format (a public contract).
+- [Event schema](docs/event-schema.md) and [session layout](docs/session-layout.md):
+  the on-disk session format (a public contract).
 - [Use cases](docs/use-cases.md): real situations that guide the design.
 - [Design decisions](docs/decisions/).
 

@@ -1,0 +1,8 @@
+---
+source: src/parser.rs
+expression: record(&stream)
+---
+{"schema_version":1,"seq":0,"ts":"2026-10-19T10:00:01.000000Z","type":"marker_error","detail":"command end without a command start","raw":""}
+{"schema_version":1,"seq":1,"ts":"2026-10-19T10:00:02.000000Z","type":"command_start","cmd":"a","cwd":"/","started_at":"2026-10-19T10:00:02.000000Z","output_offset":0}
+{"schema_version":1,"seq":2,"ts":"2026-10-19T10:00:03.000000Z","type":"marker_error","detail":"command started before \"a\" finished","raw":""}
+{"schema_version":1,"seq":3,"ts":"2026-10-19T10:00:03.000000Z","type":"command_start","cmd":"b","cwd":"/","started_at":"2026-10-19T10:00:03.000000Z","output_offset":0}
