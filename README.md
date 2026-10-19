@@ -42,6 +42,9 @@ Before submitting a change, run `scripts/check.sh` (formatting, lints, tests).
 
 ## Documentation
 
+- [Features](docs/features.md): what works today, and known limitations.
+- [Testing](docs/testing.md): how to run the tests, what they cover, manual checks.
+- [Development log](docs/development-log.md) and [changelog](CHANGELOG.md).
 - [Event schema](docs/event-schema.md) and [session layout](docs/session-layout.md):
   the on-disk session format (a public contract).
 - [Use cases](docs/use-cases.md): real situations that guide the design.

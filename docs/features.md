@@ -1,0 +1,101 @@
+# Features: what works today
+
+> Last verified: **2026-10-19**, at commit `92fa38d` (milestone M1), on Fedora 44,
+> bash 5.3.9, Rust 1.99.1. How each item was checked is in [testing.md](testing.md).
+
+Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) only ·
+⏳ planned.
+
+## Commands
+
+| Command | Status | Notes |
+|---|---|---|
+| `bbx start "<title>"` | ✅ | Records a bash session until you type `exit` or press Ctrl-D. |
+| `bbx list` | ✅ | One row per session: id, start time, duration, number of commands, title. |
+| `bbx note`, `bbx attach`, `bbx show` | ⏳ M2 | Print "not implemented yet". |
+| `bbx report` | ⏳ M3 (no LLM), M5 (LLM) | Prints "not implemented yet". |
+
+## Recording (`bbx start`)
+
+### What gets recorded
+
+| Feature | Status |
+|---|---|
+| Every command line, with the folder it ran in, start/end time and exit code | ✅ |
+| The exact output of each command (byte range in `output.raw`, colors included) | ✅ |
+| Commands that fail (`false` → 1, `ls /missing` → 2, functions returning 7…) | ✅ |
+| Ctrl-C on a running command: recorded with exit code 130, recording continues | ✅ |
+| `exit 3` / Ctrl-D: session ends, `bbx` exits with the shell's code | ✅ |
+| Multi-line commands (heredocs) and Unicode, kept verbatim | ✅ |
+| Compound lines: `a && b; c`, pipelines, aliases | ✅ / 🔎 |
+| Function definitions and subshells `( … )`, with their exit code (output not attributed, see limits) | ✅ |
+| Commands hidden from history (`HISTCONTROL=ignorespace`) | ✅ |
+| Empty lines, cancelled lines, tab completion: **not** recorded as commands | ✅ |
+| Large output (5.4 MB from `seq 1 700000`) and binary output (`/dev/urandom`) | 🔎 |
+| Session metadata: host, user, shell, folder, start/end time (`meta.json`) | ✅ |
+
+### Your shell keeps working as usual ("zero friction")
+
+| Feature | Status |
+|---|---|
+| Your `~/.bashrc` is loaded (prompt, aliases, functions) | ✅ (test rc) / 🔎 (real Fedora rc) |
+| Your own `PROMPT_COMMAND` (string or array) and `DEBUG`/`EXIT` traps keep working | ✅ |
+| Your prompt still sees the right `$?` | ✅ |
+| Full-screen programs: `less`, `vi` | 🔎 |
+| Window resize reaches the shell (`stty size` 30×100 → 40×120) | 🔎 |
+| Other terminal integrations (OSC 133, etc.) pass through untouched | ✅ |
+| `bbx`'s markers never appear on screen or in `output.raw` | ✅ |
+| Overhead per command: ~3.7 ms vs 0.4 ms for plain bash (Enter → next prompt) | 🔎 |
+
+### Never lose data
+
+| Situation | Result | Status |
+|---|---|---|
+| `kill` (SIGTERM) or SSH drop (SIGHUP) | Session closed cleanly (`session_end`, `ended_at`), terminal restored to normal | ✅ / 🔎 |
+| The command running at that moment | Kept as "started, never finished" (not a made-up exit code) | ✅ |
+| `kill -9` of `bbx` | Everything up to that moment is readable; `bbx list` shows "unfinished" | ✅ |
+| A background job still running after `exit` | Session still ends promptly | ✅ |
+| Disk error while recording | Shell keeps working; a warning is printed at the end | not tested yet |
+
+### Safety checks
+
+| Situation | Result | Status |
+|---|---|---|
+| Not in a terminal (e.g. `bbx start x < /dev/null`) | Refused, nothing created | ✅ |
+| `$SHELL` isn't bash | Refused with a hint, nothing created | ✅ |
+| `bbx start` inside a recording | Refused, nothing created | ✅ |
+| Title with `/`, `..`, `;` | Turned into a safe folder name (`etc-passwd-rm-rf`) | ✅ |
+| Fake markers in output (e.g. `cat` of an old recording) | Ignored: markers carry a per-session secret | ✅ |
+
+## Listing (`bbx list`)
+
+| Feature | Status |
+|---|---|
+| Sessions oldest first, aligned columns, local start time | ✅ |
+| Unfinished sessions marked `unfinished` | ✅ |
+| Damaged sessions still listed, with `?` | ✅ |
+| Friendly message when there are no sessions | ✅ |
+
+## Installation
+
+| Feature | Status |
+|---|---|
+| Single static binary (`x86_64-unknown-linux-musl`, 1.3 MB, no dependencies) | 🔎 |
+| Sessions in `~/.local/share/cli-blackbox/sessions/`, or `$BBX_DATA_DIR` | ✅ |
+
+## Known limitations
+
+- **bash only.** zsh is on the roadmap.
+- **Hidden pipelines:** a command hidden from history (starts with a space) is
+  recorded from `$BASH_COMMAND`, which may show only its first part.
+- **Function definitions and subshells** get the right exit code, but their output
+  isn't linked to them (it is in `output.raw`, just before the event). Recorded only
+  if saved to history.
+- **Nested shells** (`ssh`, `sudo -i`, `docker exec`): their commands are recorded
+  as one big command, not one by one.
+- **Tools that rewrite `PROMPT_COMMAND` at the first prompt** (e.g. bash-preexec,
+  used by some prompt themes) may change the hook order. Not tested yet.
+- **`kill -9` of `bbx`** can't restore the terminal: type `reset` and press Enter.
+- **Ctrl-C pressed while `bbx` is starting** stops `bbx` itself, like any program.
+- **Not yet tested by a person in a real terminal window** (all checks so far are
+  scripted). This is the remaining step to close M1.
