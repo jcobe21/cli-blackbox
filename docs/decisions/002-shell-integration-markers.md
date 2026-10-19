@@ -47,9 +47,18 @@ ESC ] 6973 ; <nonce> ; <kind> [; <field>]* BEL
 - "Command start" uses bash's `DEBUG` trap, armed only after the prompt is drawn so
   `PROMPT_COMMAND` internals are ignored. Existing `DEBUG`/`EXIT` traps and
   `PROMPT_COMMAND` (string or array) are kept and chained.
-- The command text comes from `history 1`. If the line wasn't saved to history
-  (e.g. `HISTCONTROL=ignorespace`), it falls back to `$BASH_COMMAND`, which may
-  show only the first part of a pipeline.
+- The command text comes from `history 1`, trusted only if its number equals
+  `$HISTCMD` as seen when the prompt was drawn (the number the next saved line
+  gets). Otherwise the line wasn't saved (e.g. `HISTCONTROL=ignorespace`) and the
+  text falls back to `$BASH_COMMAND`, which may show only the first part of a pipeline.
+- An empty line or Ctrl-C at the prompt reruns `PROMPT_COMMAND` without a command;
+  the hook recognises this (the first trapped command is our own `__bbx_precmd`)
+  and records nothing.
+- Some lines never trigger the `DEBUG` trap: function definitions and subshells
+  like `( cd x && make )`. They are detected at the next prompt as a new history
+  entry and recorded then, with the correct exit status but an empty output range
+  (their output is in `output.raw`, just before the event). If such a line is also
+  hidden from history, it is not recorded.
 - "Command done" is sent from `PROMPT_COMMAND` (first in the chain, so it sees the
   real `$?`) and from an `EXIT` trap, so `exit 3` is recorded with its code. The
   `EXIT` trap only does so when the running command *is* `exit`/`logout`: if a

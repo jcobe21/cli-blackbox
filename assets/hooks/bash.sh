@@ -53,12 +53,9 @@ __bbx_get_trap() {
 }
 
 __bbx_hist_re='^ *([0-9]+)[* ] (.*)$'
-__bbx_armed=0   # 1 from the end of PROMPT_COMMAND until a command line starts
-__bbx_running=0 # 1 while a command line we reported is running
-__bbx_histnum=
-if [[ $(HISTTIMEFORMAT='' builtin history 1) =~ $__bbx_hist_re ]]; then
-    __bbx_histnum=${BASH_REMATCH[1]}
-fi
+__bbx_armed=0     # 1 from the end of PROMPT_COMMAND until a command line starts
+__bbx_running=0   # 1 while a command line we reported is running
+__bbx_next_hist=  # history number the next command line gets if it is saved
 
 # DEBUG trap: runs before every simple command, but only the first one after
 # the prompt is a new command line.
@@ -68,13 +65,21 @@ __bbx_preexec() {
     [[ -n ${COMP_LINE-} || -n ${READLINE_POINT-} ]] && return 0
     __bbx_armed=0
 
-    local cmd line
+    local cmd line saved=0
     line=$(HISTTIMEFORMAT='' builtin history 1)
-    if [[ $line =~ $__bbx_hist_re && ${BASH_REMATCH[1]} != "$__bbx_histnum" ]]; then
-        __bbx_histnum=${BASH_REMATCH[1]}
+    if [[ $line =~ $__bbx_hist_re && ${BASH_REMATCH[1]} == "$__bbx_next_hist" ]]; then
+        saved=1
         cmd=${BASH_REMATCH[2]}
-    else
-        # Not saved to history (e.g. HISTCONTROL=ignorespace).
+    fi
+    if [[ $BASH_COMMAND == __bbx_precmd ]]; then
+        # The prompt is being drawn again without a trapped command: either
+        # nothing ran (empty line, Ctrl-C) or the line had no simple command
+        # at top level (a function definition, `( ... )`). The latter is in
+        # history: report it now; __bbx_precmd then ends it with its status.
+        # Its output came before this marker, so it isn't attributed to it.
+        [[ $saved == 1 ]] || return 0
+    elif [[ $saved == 0 ]]; then
+        # Not saved to history (e.g. HISTCONTROL=ignorespace or ignoredups).
         cmd=$BASH_COMMAND
     fi
     __bbx_escape "$cmd"
@@ -116,6 +121,7 @@ __bbx_on_exit() {
 __bbx_arm() {
     local status=$?
     __bbx_armed=1
+    __bbx_next_hist=$HISTCMD
     return "$status"
 }
 
