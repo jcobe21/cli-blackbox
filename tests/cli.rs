@@ -49,3 +49,42 @@ fn unknown_llm_provider_is_rejected() {
         .failure()
         .stderr(predicate::str::contains("invalid value"));
 }
+
+#[test]
+fn start_refuses_without_a_terminal_and_creates_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    bbx()
+        .args(["start", "no tty"])
+        .env("BBX_DATA_DIR", data.path())
+        .env_remove("BBX_SESSION_ID")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("needs an interactive terminal"));
+    assert!(std::fs::read_dir(data.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn list_with_no_sessions_explains_how_to_start() {
+    let data = tempfile::tempdir().unwrap();
+    bbx()
+        .arg("list")
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("No sessions yet"));
+}
+
+#[test]
+fn list_still_shows_a_damaged_session() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path().join("sessions/20261019-100000-broken");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("meta.json"), "{ not json").unwrap();
+    bbx()
+        .arg("list")
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("20261019-100000-broken"))
+        .stdout(predicate::str::contains("meta.json unreadable"));
+}

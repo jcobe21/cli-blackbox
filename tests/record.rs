@@ -7,6 +7,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -22,11 +23,18 @@ struct Recorded {
     child: Box<dyn Child + Send + Sync>,
     input: Box<dyn Write + Send>,
     screen: Arc<Mutex<Vec<u8>>>,
+    /// Set once everything bbx printed has been read.
+    screen_done: Arc<AtomicBool>,
 }
 
 impl Recorded {
     /// Starts `bbx start <title>` with `bashrc` as the user's ~/.bashrc.
     fn start(title: &str, bashrc: &str) -> Self {
+        Self::start_with_env(title, bashrc, &[])
+    }
+
+    /// Like [`Recorded::start`], with extra environment variables.
+    fn start_with_env(title: &str, bashrc: &str, env: &[(&str, &str)]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         fs::create_dir(&home).unwrap();
@@ -50,13 +58,17 @@ impl Recorded {
         cmd.env("PS1", "$ ");
         cmd.env_remove("BBX_SESSION_ID");
         cmd.env_remove("PROMPT_COMMAND");
+        for (key, value) in env {
+            cmd.env(key, value);
+        }
         let child = pair.slave.spawn_command(cmd).unwrap();
         drop(pair.slave);
 
         let input = pair.master.take_writer().unwrap();
         let mut reader = pair.master.try_clone_reader().unwrap();
         let screen = Arc::new(Mutex::new(Vec::new()));
-        let sink = Arc::clone(&screen);
+        let screen_done = Arc::new(AtomicBool::new(false));
+        let (sink, done) = (Arc::clone(&screen), Arc::clone(&screen_done));
         let master = pair.master;
         thread::spawn(move || {
             // Keep the master side open for as long as we read from it.
@@ -65,12 +77,14 @@ impl Recorded {
             while let Ok(n @ 1..) = reader.read(&mut buf) {
                 sink.lock().unwrap().extend_from_slice(&buf[..n]);
             }
+            done.store(true, Ordering::SeqCst);
         });
         Self {
             tmp,
             child,
             input,
             screen,
+            screen_done,
         }
     }
 
@@ -116,6 +130,20 @@ impl Recorded {
         );
     }
 
+    /// Waits until `n` prompts have been drawn. Needed around Ctrl-C: sent
+    /// before the first prompt it would interrupt bbx's own startup, and the
+    /// terminal discards keys typed after it until the next prompt.
+    fn wait_for_prompts(&self, n: usize) {
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
+            if self.screen().matches("$ ").count() >= n {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("fewer than {n} prompts\nscreen: {}", self.screen());
+    }
+
     fn wait_for_command(&self, cmd: &str) -> Value {
         self.wait_for_event(cmd, |e| e["type"] == "command" && e["cmd"] == cmd)
     }
@@ -124,6 +152,12 @@ impl Recorded {
         let deadline = Instant::now() + TIMEOUT;
         while Instant::now() < deadline {
             if let Some(status) = self.child.try_wait().unwrap() {
+                // Let the reader catch up with bbx's last words, but don't
+                // wait forever: a background job may keep the PTY open.
+                let flushed = Instant::now() + Duration::from_secs(2);
+                while !self.screen_done.load(Ordering::SeqCst) && Instant::now() < flushed {
+                    thread::sleep(Duration::from_millis(10));
+                }
                 return status.exit_code();
             }
             thread::sleep(Duration::from_millis(20));
@@ -327,4 +361,123 @@ fn being_killed_ends_the_session_cleanly() {
     );
     let meta = fs::read_to_string(s.session_dir().unwrap().join("meta.json")).unwrap();
     assert!(meta.contains("ended_at"));
+}
+
+fn commands(events: &[Value]) -> Vec<(String, Value)> {
+    events
+        .iter()
+        .filter(|e| e["type"] == "command")
+        .map(|e| {
+            (
+                e["cmd"].as_str().unwrap().to_string(),
+                e["exit_code"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn empty_lines_and_cancelled_lines_are_not_commands() {
+    let mut s = Recorded::start("e2e no-ops", "");
+    s.wait_for_prompts(1);
+    s.type_line("");
+    s.type_line("");
+    s.type_keys("half typed");
+    s.wait_for_prompts(3);
+    s.type_keys("\x03");
+    s.wait_for_prompts(4);
+    s.type_line("echo real");
+    s.wait_for_command("echo real");
+    s.type_line("exit");
+    s.wait_for_exit();
+    assert_eq!(
+        commands(&s.events()),
+        [("echo real".into(), 0.into()), ("exit".into(), 0.into())]
+    );
+}
+
+#[test]
+fn lines_without_simple_commands_are_still_recorded() {
+    // bash runs no DEBUG trap for these; they are picked up at the next prompt.
+    let mut s = Recorded::start("e2e defs", "");
+    s.type_line("f() { echo in-f; return 7; }");
+    s.wait_for_command("f() { echo in-f; return 7; }");
+    s.type_line("f");
+    assert_eq!(s.wait_for_command("f")["exit_code"], 7);
+    s.type_line("(exit 5)");
+    assert_eq!(s.wait_for_command("(exit 5)")["exit_code"], 5);
+    s.type_line("exit 0");
+    s.wait_for_exit();
+}
+
+#[test]
+fn multi_line_commands_and_unicode_are_kept_verbatim() {
+    let mut s = Recorded::start("e2e multiline", "");
+    s.type_line("cat <<EOF\rñandú 🚀\rEOF");
+    let heredoc = s.wait_for_command("cat <<EOF\nñandú 🚀\nEOF");
+    assert!(s.output_of(&heredoc).contains("ñandú 🚀"));
+    s.type_line("exit");
+    s.wait_for_exit();
+}
+
+#[test]
+fn background_jobs_do_not_keep_the_session_open() {
+    let mut s = Recorded::start("e2e background", "");
+    // The job keeps the PTY open after the shell exits.
+    s.type_line("sleep 30 & disown");
+    s.wait_for_command("sleep 30 & disown");
+    s.type_line("exit");
+    let started = Instant::now();
+    s.wait_for_exit();
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(s.events().last().unwrap()["type"], "session_end");
+}
+
+#[test]
+fn a_hard_kill_leaves_a_readable_session() {
+    let mut s = Recorded::start("e2e kill -9", "");
+    s.type_line("echo before");
+    s.wait_for_command("echo before");
+    let pid = s.child.process_id().unwrap().to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    s.wait_for_exit();
+
+    let events = s.events();
+    assert_eq!(commands(&events), [("echo before".into(), 0.into())]);
+    assert_ne!(events.last().unwrap()["type"], "session_end");
+
+    let out = assert_cmd::Command::cargo_bin("bbx")
+        .unwrap()
+        .arg("list")
+        .env("BBX_DATA_DIR", s.tmp.path().join("data"))
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    assert!(String::from_utf8(out).unwrap().contains("unfinished"));
+}
+
+#[test]
+fn shells_other_than_bash_are_refused_without_leaving_a_session() {
+    let mut s = Recorded::start_with_env("e2e zsh", "", &[("SHELL", "/bin/zsh")]);
+    assert_eq!(s.wait_for_exit(), 1);
+    assert!(
+        s.screen().contains("only bash is supported"),
+        "{}",
+        s.screen()
+    );
+    assert!(s.session_dir().is_none());
+}
+
+#[test]
+fn nested_recording_is_refused_before_creating_anything() {
+    let mut s = Recorded::start_with_env("e2e nested", "", &[("BBX_SESSION_ID", "outer")]);
+    assert_eq!(s.wait_for_exit(), 1);
+    assert!(s.screen().contains("already recording session outer"));
+    assert!(s.session_dir().is_none());
 }
