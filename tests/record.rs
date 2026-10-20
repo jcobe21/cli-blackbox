@@ -35,6 +35,15 @@ impl Recorded {
 
     /// Like [`Recorded::start`], with extra environment variables.
     fn start_with_env(title: &str, bashrc: &str, env: &[(&str, &str)]) -> Self {
+        Self::launch(&["start", title], bashrc, env)
+    }
+
+    /// `bbx start --track-files <title>`.
+    fn start_tracking(title: &str) -> Self {
+        Self::launch(&["start", "--track-files", title], "", &[])
+    }
+
+    fn launch(args: &[&str], bashrc: &str, env: &[(&str, &str)]) -> Self {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         fs::create_dir(&home).unwrap();
@@ -48,7 +57,7 @@ impl Recorded {
             })
             .unwrap();
         let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_bbx"));
-        cmd.args(["start", title]);
+        cmd.args(args);
         cmd.cwd(&home);
         cmd.env("HOME", &home);
         cmd.env("BBX_DATA_DIR", tmp.path().join("data"));
@@ -480,4 +489,150 @@ fn nested_recording_is_refused_before_creating_anything() {
     assert_eq!(s.wait_for_exit(), 1);
     assert!(s.screen().contains("already recording session outer"));
     assert!(s.session_dir().is_none());
+}
+
+/// Runs `cmd` in the session and returns its `command` event.
+fn run(s: &mut Recorded, cmd: &str) -> Value {
+    s.type_line(cmd);
+    s.wait_for_command(cmd)
+}
+
+#[test]
+fn track_files_records_changes_and_diffs_that_replay() {
+    let mut s = Recorded::start_tracking("e2e files");
+    let home = fs::canonicalize(s.tmp.path().join("home")).unwrap();
+    let notes = home.join("notes.txt").display().to_string();
+
+    // Instant changes by bash itself: the hook waits for bbx's snapshot.
+    let created = run(&mut s, "printf 'one\\n' > notes.txt");
+    let appended = run(&mut s, "echo two >> notes.txt");
+    let edited = run(&mut s, "sed -i s/one/ONE/ notes.txt");
+    let secret = run(&mut s, "echo hunter2 > api_token.txt");
+    let untouched = run(&mut s, "cat notes.txt");
+    let removed = run(&mut s, "rm notes.txt");
+    let no_files = run(&mut s, "ls");
+    s.type_line("exit");
+    assert_eq!(s.wait_for_exit(), 0);
+
+    let file = |e: &Value| {
+        let files = e["files"].as_array().unwrap_or_else(|| panic!("{e:#}"));
+        assert_eq!(files.len(), 1, "{e:#}");
+        files[0].clone()
+    };
+    let summary = |e: &Value| {
+        let f = file(e);
+        (
+            f["change"].as_str().unwrap().to_string(),
+            f["lines_added"].clone(),
+            f["lines_removed"].clone(),
+            f["skipped"].clone(),
+        )
+    };
+    let n = Value::Null;
+    assert_eq!(file(&created)["path"], notes.as_str());
+    assert_eq!(
+        summary(&created),
+        ("created".into(), 1.into(), 0.into(), n.clone())
+    );
+    assert_eq!(
+        summary(&appended),
+        ("modified".into(), 1.into(), 0.into(), n.clone())
+    );
+    assert_eq!(
+        summary(&edited),
+        ("modified".into(), 1.into(), 1.into(), n.clone())
+    );
+    assert_eq!(
+        summary(&secret),
+        ("created".into(), n.clone(), n.clone(), "sensitive".into())
+    );
+    assert_eq!(
+        summary(&removed),
+        ("deleted".into(), 0.into(), 2.into(), "deleted".into())
+    );
+    assert!(untouched.get("files").is_none(), "{untouched:#}");
+    assert!(no_files.get("files").is_none(), "{no_files:#}");
+    assert!(file(&secret)["diff"].is_null());
+    assert!(file(&removed)["diff"].is_null());
+
+    let dir = s.session_dir().unwrap();
+    let meta: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["track_files"], true);
+    let diffs: Vec<PathBuf> = [&created, &appended, &edited]
+        .iter()
+        .map(|e| dir.join(file(e)["diff"].as_str().unwrap()))
+        .collect();
+    let mut all = String::new();
+    for d in fs::read_dir(dir.join("diffs")).unwrap() {
+        all += &fs::read_to_string(d.unwrap().path()).unwrap();
+    }
+    assert!(
+        !all.contains("hunter2"),
+        "a sensitive file leaked into a diff"
+    );
+    assert!(!s.screen().contains("warning"), "{}", s.screen());
+
+    // The saved diffs recreate the file from scratch, as in the README.
+    if std::process::Command::new("patch")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("skipping replay: `patch` is not installed");
+        return;
+    }
+    for d in &diffs {
+        let out = std::process::Command::new("patch")
+            .args(["-d", "/", "-p1", "-s", "-i"])
+            .arg(d)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(home.join("notes.txt")).unwrap(),
+        "ONE\ntwo\n"
+    );
+}
+
+/// Answer pipes (`bbx-*.ack`) in the runtime dir the recording uses.
+fn ack_pipes(runtime_dir: &std::path::Path) -> usize {
+    fs::read_dir(runtime_dir)
+        .unwrap()
+        .filter(|e| {
+            let name = e.as_ref().unwrap().file_name();
+            name.to_string_lossy().ends_with(".ack")
+        })
+        .count()
+}
+
+#[test]
+fn without_track_files_no_file_is_looked_at() {
+    let mut s = Recorded::start("e2e no tracking", "");
+    let cmd = run(&mut s, "echo x > a.txt");
+    // No answer pipe next to the rcfile: the hooks don't wait for anything.
+    assert_eq!(ack_pipes(s.tmp.path()), 0);
+    s.type_line("exit");
+    s.wait_for_exit();
+
+    assert!(cmd.get("files").is_none(), "{cmd:#}");
+    let dir = s.session_dir().unwrap();
+    assert!(!dir.join("diffs").exists());
+    let meta = fs::read_to_string(dir.join("meta.json")).unwrap();
+    assert!(!meta.contains("track_files"), "{meta}");
+}
+
+#[test]
+fn track_files_cleans_up_its_pipe() {
+    let mut s = Recorded::start_tracking("e2e pipe");
+    run(&mut s, "true");
+    assert_eq!(ack_pipes(s.tmp.path()), 1);
+    s.type_line("exit");
+    s.wait_for_exit();
+    assert_eq!(ack_pipes(s.tmp.path()), 0);
 }

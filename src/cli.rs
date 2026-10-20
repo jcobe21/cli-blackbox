@@ -7,6 +7,27 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+const TRACK_FILES_LONG_HELP: &str = "\
+Also save the changes your commands make to the files they name.
+
+When a command names a file (`nano notes.txt`, `sed -i ... app.conf`,
+`echo x > out.txt`), bbx compares the file before and after the command.
+If it changed, the session notes whether it was created, modified or
+deleted, its size and the lines added and removed, and saves the change
+itself as a diff in the session's diffs/ folder.
+
+Never read, only noted by name:
+  - binary files and files over 1 MiB;
+  - anything in a .ssh, .gnupg, .password-store, .aws or .kube folder;
+  - .env*, .netrc, .pgpass, id_*, *.key, *_key, *.pem, *.p12, *.pfx, *.kdbx;
+  - names containing secret, password, passwd, token or credential;
+  - /etc/shadow and /etc/gshadow.
+The old content of a deleted file is never saved.
+
+Not tracked: files a command changes without naming them (make, git
+checkout, package managers), and names bbx can't work out without running
+the shell ($VAR, *.txt, ~user).";
+
 /// A flight recorder for technical terminal sessions.
 #[derive(Debug, Parser)]
 #[command(name = "bbx", version, about, long_about = None)]
@@ -21,6 +42,9 @@ pub enum Command {
     Start {
         /// Human-readable title for the session.
         title: String,
+        /// Also save the changes made to files named in commands (off by default).
+        #[arg(long, long_help = TRACK_FILES_LONG_HELP)]
+        track_files: bool,
     },
     /// Add a note to the running session (use from inside a session).
     Note {
@@ -67,6 +91,18 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn start_parses_track_files() {
+        let cli = Cli::try_parse_from(["bbx", "start", "--track-files", "fix"]).unwrap();
+        match cli.command {
+            Command::Start { title, track_files } => {
+                assert_eq!(title, "fix");
+                assert!(track_files);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 
     #[test]

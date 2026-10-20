@@ -9,6 +9,7 @@
 
 mod hooks;
 mod terminal;
+mod watch;
 
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
@@ -24,7 +25,7 @@ use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
 use signal_hook::iterator::Signals;
 use time::OffsetDateTime;
 
-use crate::parser::{MarkerScanner, Piece, Tracker};
+use crate::parser::{Marker, MarkerScanner, Piece, Tracker};
 use crate::store::{self, EventKind, EventLog, Meta, Timestamp, SCHEMA_VERSION};
 
 /// Set inside a recorded shell to the session id. Used to refuse nested
@@ -38,9 +39,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// wait for end-of-file.
 const DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 
-/// Records an interactive session titled `title`. Returns the shell's exit
-/// code, which `bbx` then exits with.
-pub fn start(title: &str) -> Result<i32> {
+/// Records an interactive session titled `title`; with `track_files`, also
+/// the files its commands change (ADR 003). Returns the shell's exit code,
+/// which `bbx` then exits with.
+pub fn start(title: &str, track_files: bool) -> Result<i32> {
     if let Some(id) = std::env::var_os(SESSION_ENV) {
         bail!(
             "already recording session {}; nested recordings aren't supported",
@@ -70,6 +72,7 @@ pub fn start(title: &str) -> Result<i32> {
         cwd: cwd.to_string_lossy().into_owned(),
         started_at: Timestamp::from_datetime(local_start),
         ended_at: None,
+        track_files,
     };
     meta.write(&session.path)?;
     let mut log = EventLog::create(&session.path.join(store::EVENTS_FILE))?;
@@ -87,7 +90,15 @@ pub fn start(title: &str) -> Result<i32> {
     })?;
 
     let nonce = hooks::new_nonce()?;
-    let rcfile = hooks::RcFile::create_bash(&nonce)?;
+    let rcfile = hooks::RcFile::create_bash(&nonce, track_files)?;
+    let files = if track_files {
+        Some(watch::FileWatch::spawn(
+            session.path.clone(),
+            rcfile.ack_path(),
+        )?)
+    } else {
+        None
+    };
 
     let pair = native_pty_system()
         .openpty(terminal::size().unwrap_or_default())
@@ -111,6 +122,9 @@ pub fn start(title: &str) -> Result<i32> {
         "bbx: recording \"{title}\" (session {}). Type `exit` to stop.",
         session.id
     );
+    if track_files {
+        eprintln!("bbx: also saving changes to files named in your commands (--track-files).");
+    }
     let raw_mode = terminal::RawMode::enable()?;
 
     let signals =
@@ -130,6 +144,7 @@ pub fn start(title: &str) -> Result<i32> {
         log,
         raw,
         screen: io::stdout(),
+        files,
         first_error: None,
     };
     let status = recording.pump(&chunks, &mut *child)?;
@@ -151,6 +166,9 @@ pub fn start(title: &str) -> Result<i32> {
         recording.first_error.get_or_insert(err);
     }
 
+    if let Some(reason) = recording.files.as_ref().and_then(|f| f.stopped()) {
+        eprintln!("bbx: warning: {reason}");
+    }
     match recording.first_error {
         None => eprintln!("bbx: session saved to {}", session.path.display()),
         Some(err) => eprintln!(
@@ -168,6 +186,8 @@ struct Recording {
     log: EventLog,
     raw: File,
     screen: io::Stdout,
+    /// File tracking, with `--track-files`.
+    files: Option<watch::FileWatch>,
     /// A failing disk must not break the user's shell: we keep going, show
     /// the output, and report the first recording error at the end.
     first_error: Option<anyhow::Error>,
@@ -224,11 +244,11 @@ impl Recording {
                     self.note_error(result);
                     self.tracker.output(bytes.len());
                 }
-                Piece::Marker(marker) => {
-                    let result = self.tracker.marker(marker, Timestamp::now(), &mut self.log);
-                    self.note_error(result);
-                }
+                Piece::Marker(marker) => self.handle_marker(marker),
                 Piece::Error { detail, raw } => {
+                    if let Some(watch) = &mut self.files {
+                        watch.answer();
+                    }
                     let result = self
                         .tracker
                         .error(detail, &raw, Timestamp::now(), &mut self.log);
@@ -236,6 +256,30 @@ impl Recording {
                 }
             }
         }
+    }
+
+    fn handle_marker(&mut self, marker: Marker) {
+        let mut files = Vec::new();
+        if let Some(watch) = &mut self.files {
+            match &marker {
+                // The shell waits for this before running the command.
+                Marker::CommandStart { cmd, cwd } => watch.command_started(cmd, cwd),
+                Marker::CommandEnd { .. } => {
+                    if let Some(seq) = self.tracker.open_seq() {
+                        match watch.command_finished(seq) {
+                            Ok(found) => files = found,
+                            Err(err) => {
+                                self.first_error.get_or_insert(err);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let result = self
+            .tracker
+            .marker(marker, Timestamp::now(), files, &mut self.log);
+        self.note_error(result);
     }
 
     fn record(&mut self, write: impl FnOnce(&mut EventLog) -> Result<u64>) {

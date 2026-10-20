@@ -1,0 +1,11 @@
+---
+source: src/files.rs
+assertion_line: 736
+expression: f.diff(&c)
+---
+--- /dev/null
++++ b/TMP/new.txt
+@@ -0,0 +1,2 @@
++hello
++world
+\ No newline at end of file

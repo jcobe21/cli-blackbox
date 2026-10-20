@@ -85,8 +85,27 @@ __bbx_preexec() {
     __bbx_escape "$cmd"
     cmd=$__bbx_escaped
     __bbx_escape "$PWD"
-    __bbx_marker C "$cmd" "$__bbx_escaped"
+    __bbx_send_start "$cmd" "$__bbx_escaped"
     __bbx_running=1
+}
+
+# Sends the "command starts" marker with the escaped command line and folder.
+# With --track-files it then waits, at most 2 s, for bbx to answer that it
+# has looked at the files the command names, so even an instant change like
+# `echo x >> file` is seen "before" (ADR 003).
+__bbx_send_start() {
+    if [[ -n ${__bbx_ack_fd-} ]]; then
+        local reply
+        # Answers left over from a wait that timed out.
+        while read -r -t 0 -u "$__bbx_ack_fd"; do
+            read -r -u "$__bbx_ack_fd" reply
+        done
+        __bbx_marker C "$1" "$2"
+        read -r -t 2 -u "$__bbx_ack_fd" reply
+    else
+        __bbx_marker C "$1" "$2"
+    fi
+    return 0
 }
 
 # Reports that the running command line finished with status $1.
@@ -139,3 +158,9 @@ trap "${__bbx_trap:+$__bbx_trap$__bbx_nl}__bbx_preexec" DEBUG
 __bbx_get_trap EXIT
 trap "__bbx_on_exit${__bbx_trap:+$__bbx_nl$__bbx_trap}" EXIT
 unset __bbx_trap __bbx_nl
+
+# With --track-files, bbx answers on a private pipe (path set by the rcfile).
+# Opened read-write so opening never blocks.
+if [[ -n ${__bbx_ack-} ]]; then
+    exec {__bbx_ack_fd}<>"$__bbx_ack" || unset __bbx_ack_fd
+fi

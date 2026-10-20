@@ -21,6 +21,8 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const META_FILE: &str = "meta.json";
 pub const EVENTS_FILE: &str = "events.jsonl";
 pub const OUTPUT_FILE: &str = "output.raw";
+/// Folder for the diffs of `bbx start --track-files` (ADR 003).
+pub const DIFFS_DIR: &str = "diffs";
 
 /// Environment variable that overrides the data directory. Mainly for tests,
 /// but also handy for keeping sessions on another disk.
@@ -114,6 +116,10 @@ pub enum EventKind {
         ended_at: Timestamp,
         exit_code: Option<i32>,
         output: OutputRange,
+        /// Files named in the command that it changed (ADR 003). Only with
+        /// `--track-files`, and omitted when nothing changed.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<FileChange>,
     },
     Note {
         text: String,
@@ -130,6 +136,48 @@ pub enum EventKind {
         detail: String,
         raw: String,
     },
+}
+
+/// A file that a command changed. Nothing from the file is stored here; its
+/// content is only in the referenced diff, if there is one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileChange {
+    pub path: String,
+    pub change: Change,
+    pub size_before: Option<u64>,
+    pub size_after: Option<u64>,
+    pub lines_added: Option<u64>,
+    pub lines_removed: Option<u64>,
+    /// Session-relative path of the unified diff that includes this file.
+    pub diff: Option<String>,
+    /// Why there is no diff, when there isn't one.
+    pub skipped: Option<Skip>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Created,
+    Modified,
+    Deleted,
+}
+
+/// Reasons a changed file has no diff. Recorded so a report can say what is
+/// missing instead of being silently incomplete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Skip {
+    /// Contains a NUL byte or isn't UTF-8 text.
+    Binary,
+    TooLarge,
+    Unreadable,
+    /// Matches the list of files bbx never reads.
+    Sensitive,
+    /// Old contents are never kept.
+    Deleted,
+    /// A directory or other non-regular file: only its creation or removal
+    /// is noted.
+    NotAFile,
 }
 
 const KNOWN_TYPES: &[&str] = &[
@@ -243,6 +291,10 @@ pub struct Meta {
     /// Missing while recording, or if the recorder never got to finish.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<Timestamp>,
+    /// Recorded with `--track-files`, so a command without `files` really
+    /// changed none of the files it named.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub track_files: bool,
 }
 
 impl Meta {
@@ -502,6 +554,7 @@ mod tests {
             cwd: "/".into(),
             started_at: ts(datetime!(2026-10-16 18:00:00 UTC)),
             ended_at: None,
+            track_files: false,
         };
         meta.write(dir.path()).unwrap();
         assert_eq!(Meta::read(dir.path()).unwrap(), meta);

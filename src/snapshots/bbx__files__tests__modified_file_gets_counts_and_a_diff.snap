@@ -1,0 +1,14 @@
+---
+source: src/files.rs
+assertion_line: 721
+expression: f.diff(&c)
+---
+--- a/TMP/conf.txt
++++ b/TMP/conf.txt
+@@ -1,4 +1,5 @@
+ a
+-b
++B
+ c
+ d
++e

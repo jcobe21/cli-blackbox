@@ -8,7 +8,7 @@
 
 use anyhow::Result;
 
-use crate::store::{EventKind, EventLog, OutputRange, Timestamp};
+use crate::store::{EventKind, EventLog, FileChange, OutputRange, Timestamp};
 
 /// OSC number used by our hooks. Must match `assets/hooks/bash.sh`.
 const OSC_NUMBER: &str = "6973";
@@ -217,7 +217,20 @@ impl Tracker {
         self.offset += len as u64;
     }
 
-    pub fn marker(&mut self, marker: Marker, now: Timestamp, log: &mut EventLog) -> Result<()> {
+    /// `seq` of the `command_start` whose command is still running.
+    pub fn open_seq(&self) -> Option<u64> {
+        self.open.as_ref().map(|open| open.seq)
+    }
+
+    /// Logs the event(s) for `marker`. `files` is what file tracking found
+    /// for the command that just ended (ignored for other markers).
+    pub fn marker(
+        &mut self,
+        marker: Marker,
+        now: Timestamp,
+        files: Vec<FileChange>,
+        log: &mut EventLog,
+    ) -> Result<()> {
         match marker {
             Marker::CommandStart { cmd, cwd } => {
                 if let Some(prev) = self.open.take() {
@@ -263,6 +276,7 @@ impl Tracker {
                                 offset: open.offset,
                                 len: self.offset - open.offset,
                             },
+                            files,
                         },
                     )?;
                 }
@@ -430,7 +444,7 @@ mod tests {
             let ts = Timestamp::from_datetime(now);
             match piece {
                 Piece::Output(bytes) => tracker.output(bytes.len()),
-                Piece::Marker(m) => tracker.marker(m, ts, &mut log).unwrap(),
+                Piece::Marker(m) => tracker.marker(m, ts, Vec::new(), &mut log).unwrap(),
                 Piece::Error { detail, raw } => tracker.error(detail, &raw, ts, &mut log).unwrap(),
             }
         }

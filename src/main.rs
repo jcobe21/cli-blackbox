@@ -1,4 +1,5 @@
 mod cli;
+mod files;
 mod parser;
 mod recorder;
 mod store;
@@ -13,8 +14,8 @@ use cli::{Cli, Command};
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let name = match cli.command {
-        Command::Start { title } => {
-            let code = recorder::start(&title)?;
+        Command::Start { title, track_files } => {
+            let code = recorder::start(&title, track_files)?;
             std::process::exit(code);
         }
         Command::List => {
