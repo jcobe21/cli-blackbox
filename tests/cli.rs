@@ -19,6 +19,26 @@ fn help_lists_all_subcommands() {
 }
 
 #[test]
+fn help_guides_the_user() {
+    bbx().arg("-h").assert().success().stdout(
+        predicate::str::contains("bbx --help").and(predicate::str::contains("not implemented yet")),
+    );
+    bbx()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Quick start:"));
+    bbx().args(["start", "--help"]).assert().success().stdout(
+        predicate::str::contains("--track-files").and(predicate::str::contains("Never read")),
+    );
+    bbx()
+        .args(["help", "start"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("--track-files"));
+}
+
+#[test]
 fn version_flag_works() {
     bbx()
         .arg("--version")

@@ -7,6 +7,55 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
+const LONG_ABOUT: &str = "\
+A flight recorder for technical terminal sessions.
+
+Start a recording, work in your terminal as usual, and bbx keeps what
+happened: every command with its folder, timing, exit code and output.
+Everything stays on this machine.";
+
+const AFTER_HELP: &str = "\
+Run `bbx --help` for a quick start, or `bbx <command> --help` for details.";
+
+const AFTER_LONG_HELP: &str = "\
+Quick start:
+  bbx start \"api timeout test\"    record a session; type `exit` to stop
+  bbx start --track-files \"fix\"   ...and save the changes made to files
+  bbx list                        see your recorded sessions
+
+Sessions are kept in ~/.local/share/cli-blackbox/sessions/<id>/:
+  meta.json      title, host, user, start and end time
+  events.jsonl   one line per event (command started, finished, ...)
+  output.raw     the terminal output exactly as you saw it
+  diffs/         with --track-files: the changes made to files
+
+Environment:
+  BBX_DATA_DIR     keep sessions in $BBX_DATA_DIR/sessions/ instead
+  BBX_SESSION_ID   set inside a recording; bbx refuses to nest recordings
+
+`note`, `attach`, `show` and `report` are planned and not implemented yet.";
+
+const START_LONG_ABOUT: &str = "\
+Start a recorded bash session.
+
+bbx opens your usual bash (your ~/.bashrc, prompt and aliases) and records
+every command: what you typed, the folder, start and end time, exit code
+and the output exactly as you saw it. Type `exit` or press Ctrl-D to stop.
+If the terminal or SSH connection drops, what was recorded is kept.
+
+Your keystrokes are not recorded, so passwords typed at a hidden prompt
+(sudo, ssh) are not saved. Anything shown on screen is.";
+
+const START_AFTER_LONG_HELP: &str = "\
+Examples:
+  bbx start \"Checkout API test fails\"
+  bbx start --track-files \"fix nginx config\"
+
+Redo saved file changes (on this or another machine), checking first:
+  cd ~/.local/share/cli-blackbox/sessions/<id>
+  patch -d / -p1 --dry-run < diffs/<n>.diff
+  patch -d / -p1 < diffs/<n>.diff";
+
 const TRACK_FILES_LONG_HELP: &str = "\
 Also save the changes your commands make to the files they name.
 
@@ -28,9 +77,29 @@ Not tracked: files a command changes without naming them (make, git
 checkout, package managers), and names bbx can't work out without running
 the shell ($VAR, *.txt, ~user).";
 
+const LIST_LONG_ABOUT: &str = "\
+List recorded sessions, oldest first.
+
+Columns:
+  ID         session id, also the folder name
+  STARTED    local start time
+  DURATION   `unfinished` while recording, or if bbx was killed
+  CMDS       commands run, not counting the final `exit`
+  TITLE      title given to `bbx start`
+
+A `?` means part of the session's files is damaged. The session is still
+listed so you can look at what was saved.";
+
 /// A flight recorder for technical terminal sessions.
 #[derive(Debug, Parser)]
-#[command(name = "bbx", version, about, long_about = None)]
+#[command(
+    name = "bbx",
+    version,
+    about,
+    long_about = LONG_ABOUT,
+    after_help = AFTER_HELP,
+    after_long_help = AFTER_LONG_HELP,
+)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -39,31 +108,33 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Start a recorded shell session.
+    #[command(long_about = START_LONG_ABOUT, after_long_help = START_AFTER_LONG_HELP)]
     Start {
-        /// Human-readable title for the session.
+        /// Human-readable title for the session, e.g. "fix the timeout".
         title: String,
         /// Also save the changes made to files named in commands (off by default).
         #[arg(long, long_help = TRACK_FILES_LONG_HELP)]
         track_files: bool,
     },
-    /// Add a note to the running session (use from inside a session).
+    /// Add a note to the running session [not implemented yet].
     Note {
         /// Free-form text to record.
         text: String,
     },
-    /// Copy a file into the running session (use from inside a session).
+    /// Copy a file into the running session [not implemented yet].
     Attach {
         /// File to attach.
         path: PathBuf,
     },
     /// List recorded sessions.
+    #[command(long_about = LIST_LONG_ABOUT)]
     List,
-    /// Show the timeline of a session.
+    /// Show the timeline of a session [not implemented yet].
     Show {
         /// Session id (as printed by `bbx list`).
         id: String,
     },
-    /// Generate a Markdown report for a session.
+    /// Generate a Markdown report for a session [not implemented yet].
     Report {
         /// Session id (as printed by `bbx list`).
         id: String,
@@ -103,6 +174,22 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    /// The help text exactly as printed for `args`, for review in snapshots.
+    fn help(args: &[&str]) -> String {
+        let err = Cli::try_parse_from(args).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayHelp);
+        err.render().to_string()
+    }
+
+    #[test]
+    fn help_texts() {
+        insta::assert_snapshot!("short_help", help(&["bbx", "-h"]));
+        insta::assert_snapshot!("long_help", help(&["bbx", "--help"]));
+        insta::assert_snapshot!("start_short_help", help(&["bbx", "start", "-h"]));
+        insta::assert_snapshot!("start_long_help", help(&["bbx", "start", "--help"]));
+        insta::assert_snapshot!("list_long_help", help(&["bbx", "list", "--help"]));
     }
 
     #[test]

@@ -1,0 +1,54 @@
+---
+source: src/cli.rs
+assertion_line: 191
+expression: "help(&[\"bbx\", \"start\", \"--help\"])"
+---
+Start a recorded bash session.
+
+bbx opens your usual bash (your ~/.bashrc, prompt and aliases) and records
+every command: what you typed, the folder, start and end time, exit code
+and the output exactly as you saw it. Type `exit` or press Ctrl-D to stop.
+If the terminal or SSH connection drops, what was recorded is kept.
+
+Your keystrokes are not recorded, so passwords typed at a hidden prompt
+(sudo, ssh) are not saved. Anything shown on screen is.
+
+Usage: bbx start [OPTIONS] <TITLE>
+
+Arguments:
+  <TITLE>
+          Human-readable title for the session, e.g. "fix the timeout"
+
+Options:
+      --track-files
+          Also save the changes your commands make to the files they name.
+          
+          When a command names a file (`nano notes.txt`, `sed -i ... app.conf`,
+          `echo x > out.txt`), bbx compares the file before and after the command.
+          If it changed, the session notes whether it was created, modified or
+          deleted, its size and the lines added and removed, and saves the change
+          itself as a diff in the session's diffs/ folder.
+          
+          Never read, only noted by name:
+            - binary files and files over 1 MiB;
+            - anything in a .ssh, .gnupg, .password-store, .aws or .kube folder;
+            - .env*, .netrc, .pgpass, id_*, *.key, *_key, *.pem, *.p12, *.pfx, *.kdbx;
+            - names containing secret, password, passwd, token or credential;
+            - /etc/shadow and /etc/gshadow.
+          The old content of a deleted file is never saved.
+          
+          Not tracked: files a command changes without naming them (make, git
+          checkout, package managers), and names bbx can't work out without running
+          the shell ($VAR, *.txt, ~user).
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  bbx start "Checkout API test fails"
+  bbx start --track-files "fix nginx config"
+
+Redo saved file changes (on this or another machine), checking first:
+  cd ~/.local/share/cli-blackbox/sessions/<id>
+  patch -d / -p1 --dry-run < diffs/<n>.diff
+  patch -d / -p1 < diffs/<n>.diff

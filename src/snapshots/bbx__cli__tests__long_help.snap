@@ -1,0 +1,45 @@
+---
+source: src/cli.rs
+assertion_line: 189
+expression: "help(&[\"bbx\", \"--help\"])"
+---
+A flight recorder for technical terminal sessions.
+
+Start a recording, work in your terminal as usual, and bbx keeps what
+happened: every command with its folder, timing, exit code and output.
+Everything stays on this machine.
+
+Usage: bbx <COMMAND>
+
+Commands:
+  start   Start a recorded shell session
+  note    Add a note to the running session [not implemented yet]
+  attach  Copy a file into the running session [not implemented yet]
+  list    List recorded sessions
+  show    Show the timeline of a session [not implemented yet]
+  report  Generate a Markdown report for a session [not implemented yet]
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Quick start:
+  bbx start "api timeout test"    record a session; type `exit` to stop
+  bbx start --track-files "fix"   ...and save the changes made to files
+  bbx list                        see your recorded sessions
+
+Sessions are kept in ~/.local/share/cli-blackbox/sessions/<id>/:
+  meta.json      title, host, user, start and end time
+  events.jsonl   one line per event (command started, finished, ...)
+  output.raw     the terminal output exactly as you saw it
+  diffs/         with --track-files: the changes made to files
+
+Environment:
+  BBX_DATA_DIR     keep sessions in $BBX_DATA_DIR/sessions/ instead
+  BBX_SESSION_ID   set inside a recording; bbx refuses to nest recordings
+
+`note`, `attach`, `show` and `report` are planned and not implemented yet.

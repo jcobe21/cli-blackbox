@@ -1,0 +1,22 @@
+---
+source: src/cli.rs
+assertion_line: 192
+expression: "help(&[\"bbx\", \"list\", \"--help\"])"
+---
+List recorded sessions, oldest first.
+
+Columns:
+  ID         session id, also the folder name
+  STARTED    local start time
+  DURATION   `unfinished` while recording, or if bbx was killed
+  CMDS       commands run, not counting the final `exit`
+  TITLE      title given to `bbx start`
+
+A `?` means part of the session's files is damaged. The session is still
+listed so you can look at what was saved.
+
+Usage: bbx list
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')

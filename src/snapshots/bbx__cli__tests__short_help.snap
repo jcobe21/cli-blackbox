@@ -1,0 +1,23 @@
+---
+source: src/cli.rs
+assertion_line: 188
+expression: "help(&[\"bbx\", \"-h\"])"
+---
+A flight recorder for technical terminal sessions
+
+Usage: bbx <COMMAND>
+
+Commands:
+  start   Start a recorded shell session
+  note    Add a note to the running session [not implemented yet]
+  attach  Copy a file into the running session [not implemented yet]
+  list    List recorded sessions
+  show    Show the timeline of a session [not implemented yet]
+  report  Generate a Markdown report for a session [not implemented yet]
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help (see more with '--help')
+  -V, --version  Print version
+
+Run `bbx --help` for a quick start, or `bbx <command> --help` for details.

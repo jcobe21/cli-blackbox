@@ -1,0 +1,15 @@
+---
+source: src/cli.rs
+assertion_line: 190
+expression: "help(&[\"bbx\", \"start\", \"-h\"])"
+---
+Start a recorded shell session
+
+Usage: bbx start [OPTIONS] <TITLE>
+
+Arguments:
+  <TITLE>  Human-readable title for the session, e.g. "fix the timeout"
+
+Options:
+      --track-files  Also save the changes made to files named in commands (off by default)
+  -h, --help         Print help (see more with '--help')
