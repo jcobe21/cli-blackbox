@@ -1,6 +1,6 @@
 # Features: what works today
 
-> Last verified: **2026-10-20**, at commit `dc313a2` (milestone M1), on Fedora 44,
+> Last verified: **2026-10-21** (milestone M1 + file tracking), on Fedora 44,
 > bash 5.3.9, Rust 1.99.1. How each item was checked is in [testing.md](testing.md).
 
 Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) only ·
@@ -11,6 +11,8 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | Command | Status | Notes |
 |---|---|---|
 | `bbx start "<title>"` | ✅ | Records a bash session until you type `exit` or press Ctrl-D. |
+| `bbx start --track-files "<title>"` | ✅ | Also saves the changes commands make to the files they name (see below). Off by default. |
+| `-h` / `--help` | ✅ | `-h` is a summary; `--help` adds a quick start, where sessions are kept and the environment variables. `bbx <command> --help` (or `bbx help <command>`) explains each command; `bbx start --help` lists exactly which files are never read. Unimplemented commands are marked as such. |
 | `bbx list` | ✅ | One row per session: id, start time, duration, number of commands (the closing `exit` isn't counted), title. |
 | `bbx note`, `bbx attach`, `bbx show` | ⏳ M2 | Print "not implemented yet". |
 | `bbx report` | ⏳ M3 (no LLM), M5 (LLM) | Prints "not implemented yet". |
@@ -67,6 +69,27 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | Title with `/`, `..`, `;` | Turned into a safe folder name (`etc-passwd-rm-rf`) | ✅ |
 | Fake markers in output (e.g. `cat` of an old recording) | Ignored: markers carry a per-session secret | ✅ |
 
+## File changes (`bbx start --track-files`)
+
+Off unless asked for. Design and reasons: [ADR 003](decisions/003-file-change-tracking.md).
+
+| Feature | Status |
+|---|---|
+| Files named in a command (`nano x`, `sed -i … x`, `cp a b`, `echo … >> x`, `2> err.log`) are compared before and after it | ✅ |
+| Event notes `created` / `modified` / `deleted`, sizes and `+N −M` lines | ✅ |
+| The change itself saved as a diff in `diffs/<seq>.diff` | ✅ |
+| Saved diffs replay with `patch -d / -p1 < diffs/<seq>.diff` (recreates the file from scratch) | ✅ |
+| Instant changes by bash itself (`echo x > f`, `>> ~/.bashrc`) are caught, via a short handshake with the hook | ✅ (20/20 🔎) |
+| Real editors: `vi` edit recorded with its diff | 🔎 |
+| Never read, only noted by name: sensitive files (`.ssh/`, `.env`, `*.key`, `*token*`…, full list in `bbx start --help`), binary, over 1 MiB, unreadable | ✅ |
+| Old content of a deleted file never saved | ✅ |
+| Saved without edits (only the timestamp changed): not recorded | ✅ |
+| Folders: only creation / removal | ✅ |
+| `~/…`, quotes, escapes, here-documents; `$VAR`, globs, `~user` skipped | ✅ |
+| Slow or stuck filesystem: tracking switches itself off after 1 s, with a warning at the end | not tested yet |
+| Cost: +0.14 ms per command, ≈ +0.6 ms when a file is involved | 🔎 |
+| Without the flag: no pipe, no waiting, no file is looked at | ✅ |
+
 ## Listing (`bbx list`)
 
 | Feature | Status |
@@ -97,8 +120,14 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
   used by some prompt themes) may change the hook order. Not tested yet.
 - **`kill -9` of `bbx`** can't restore the terminal: type `reset` and press Enter.
 - **Ctrl-C pressed while `bbx` is starting** stops `bbx` itself, like any program.
-- **Changes to files aren't noted:** `nano x` is recorded as a command, but not
-  whether `x` was saved or how it changed. Proposed in ADR 003.
+- **File tracking only sees files named in the command.** `make`, `git checkout`,
+  package managers and scripts change files without naming them; those changes
+  are not tracked. Neither are names only the shell can work out (`$VAR`, `*.txt`).
+- **File tracking skips function definitions and `( … )` subshells**: bash reports
+  them only after they ran.
+- **Diffs contain file content** (the changed lines and 3 lines of context). That
+  is the point of `--track-files`; redaction (M4) will cover them before any
+  report leaves the machine.
 - **Progress bars make output large:** a 12-minute `dnf upgrade` stored 4.4 MB.
   No per-command cap yet (open question).
 - **Partly tested by a person:** the first manual run (2026-10-20) passed; the

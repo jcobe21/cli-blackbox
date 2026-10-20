@@ -20,11 +20,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clean shutdown on SIGTERM and SIGHUP; terminal settings restored on every exit
   path, including panics.
 - `BBX_SESSION_ID` inside a recording; nested recordings are refused.
-- Documentation: event schema, session layout, ADR 001, ADR 002 and ADR 003
-  (proposed), features, testing guide, development log, use cases.
+- Documentation: event schema, session layout, ADR 001, ADR 002 and ADR 003,
+  features, testing guide, development log, use cases.
 - `scripts/check.sh` and `scripts/measure-latency.py`.
 - Command-line skeleton: `note`, `attach`, `show` and `report` are accepted but
   not implemented yet.
+- `bbx start --track-files`: notes which files named in a command it created,
+  modified or deleted (size, lines added/removed) and saves the change as a
+  replayable diff in `diffs/<seq>.diff`. Sensitive, binary and large files are
+  never read; a deleted file's content is never saved (ADR 003).
+- Event schema: optional `files` field on `command`; `meta.json`: optional
+  `track_files`.
+- Help that guides the user: `bbx --help` has a quick start, where sessions are
+  kept and the environment variables; `bbx start --help` explains what is
+  recorded and exactly which files `--track-files` never reads; commands not
+  implemented yet are marked in the list.
+- `scripts/measure-latency.py` also measures `--track-files`.
 
 ### Fixed
 

@@ -65,6 +65,14 @@ ESC ] 6973 ; <nonce> ; <kind> [; <field>]* BEL
   signal (SSH drop, `kill`) ends the shell during another command, bash reports a
   meaningless `$?`, so that command is left as "never finished" (ADR 001).
 
+### Addition: answer pipe for file tracking (2026-10-20)
+
+With `bbx start --track-files` only, the rcfile also sets `__bbx_ack` to a private
+pipe. After each `C` marker the hook waits, at most 2 s, for one line from bbx on
+that pipe, so bbx can copy the files the command names before it runs. See
+[ADR 003](003-file-change-tracking.md), point 7. The marker format itself is
+unchanged.
+
 ## Consequences
 
 - The user's terminal integrations keep working; `bbx` is invisible.

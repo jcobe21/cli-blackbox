@@ -1,7 +1,7 @@
 # 003 — Opt-in tracking of files a command changes
 
-- **Status:** proposed (2026-10-20). Scope, default and level agreed with the owner;
-  the details below await approval.
+- **Status:** accepted (2026-10-20). Implemented the same day. Point 7 replaced the
+  approved timestamp approach after measurement (see "Race with fast commands").
 
 ## Context
 
@@ -47,43 +47,64 @@ Agreed with the owner on 2026-10-20:
   Privacy rests on the opt-in, a list of sensitive files that are never read, and
   M4 redaction applied before anything leaves the machine.
 
-Details (proposed, awaiting approval):
+Details (approved 2026-10-20):
 
-1. **Candidates.** When a command starts, bbx splits its command line into words
-   (quotes and backslashes handled; options starting with `-`, and words with `$`,
-   `*`, `?` or `` ` ``, are skipped, since bbx doesn't expand them). It resolves
-   them against the command's folder and keeps those that exist or whose parent
-   folder exists, at most 16 per command.
-2. **Before.** For each candidate: `stat` (type, size, mtime, inode) and, for a
-   readable regular text file up to 1 MiB, a copy of its content **in memory**.
+1. **Candidates.** When a command starts, bbx splits its command line into shell
+   words: quotes, backslashes, `~/`, `;`, `&&`, `|`, `>`/`>>`/`2>` and here-documents
+   are handled. It skips command names, options (`-x`, `--key=v`), `NAME=value`
+   assignments, file descriptors (`2>&1`), and words that only the shell could
+   expand (`$`, `` ` ``, `*`, `?`, `[`, `{`, `~user`). The rest is resolved against
+   the command's folder. A word is kept if its folder exists, so `s/a/b/` or a URL
+   drops out. At most 16 per command.
+2. **Before.** For each candidate: `stat` (type, size, mtime, device, inode) and,
+   for a readable regular text file up to 1 MiB, a copy of its content **in
+   memory**.
 3. **After.** When the command ends, the same again. Only paths that actually
-   changed are recorded. bbx then forgets the in-memory copies.
+   changed are recorded: a file saved without edits (same content, new mtime) is
+   not. Folders count only when created or removed. bbx then forgets the copies.
 4. **What is stored**:
-   - always: path, `created` / `modified` / `deleted`, size before/after,
-     `+N −M` line counts (when both versions were read);
-   - for `created` and `modified` text files: a **unified diff** in
-     `diffs/<seq>.diff`. It uses the standard `diff -u` format with real paths,
-     so `patch -p0 < diffs/<seq>.diff` replays the edit, which helps the
-     reproduction steps;
+   - always: path, `created` / `modified` / `deleted`, size before/after (files
+     only), `+N −M` line counts when both versions were read;
+   - for `created` and `modified` text files: a **unified diff**, one file per
+     command, `diffs/<seq>.diff` (`seq` of the `command_start`). Paths are written
+     as `a/<path from />` and `b/<path from />` (`/dev/null` for a new file), so
+     `patch -d / -p1 < diffs/<seq>.diff` replays the edit. GNU patch refuses the
+     plain absolute paths that `-p0` would need;
    - for `deleted` files: metadata and line counts only, never the old content.
-5. **Never read, metadata only:** binary files (contain a NUL byte), files over
-   1 MiB, unreadable files, and sensitive files: anything under `~/.ssh`,
-   `~/.gnupg`, `~/.password-store`, `~/.aws`, `~/.kube`; names `.env*`,
-   `.netrc`, `.pgpass`, `id_*`, `*.key`, `*.pem`, `*.p12`, `*.pfx`,
-   `*.kdbx`, and names containing `secret`, `password`, `passwd`,
-   `token` or `credential`; `/etc/shadow`, `/etc/gshadow`.
-6. **Off the output path:** snapshots run on a worker thread, so terminal output
-   never waits for disk.
-7. **Race with fast commands:** `sed -i` can finish before bbx reads the start
-   marker. To catch this, the bash hook adds the shell's own start time
-   (`$EPOCHREALTIME`) to the `C` marker as an extra field (an additive change to
-   ADR 002). A file whose mtime is later than that time counts as `modified`. Its
-   line counts and diff are then unknown (`null`), because the "before" copy was
-   already too late.
-8. **Diff library:** `similar` (already in the build through `insta`, same author).
+5. **Never read, metadata only:** binary files (a NUL byte, or not UTF-8), files
+   over 1 MiB, unreadable files, and sensitive files. Sensitive means anything in
+   a folder named `.ssh`, `.gnupg`, `.password-store`, `.aws` or `.kube` (any
+   user's, not only yours); names `.env*`, `.netrc`, `.pgpass`, `id_*`, `*_key`,
+   `*.key`, `*.pem`, `*.p12`, `*.pfx` or `*.kdbx`; names containing `secret`,
+   `password`, `passwd`, `token` or `credential` (case-insensitive); and
+   `/etc/shadow`, `/etc/gshadow` and their `-` backups. The check covers both the
+   name as typed and the file a symlink points to. False positives are accepted
+   (`/etc/passwd`, `tokenizer.rs`), since they only cost a diff.
+6. **Off the output path:** snapshots run on a worker thread. If one takes longer
+   than 1 s (e.g. a stuck network mount), tracking switches off for the rest of the
+   session with a warning at the end, rather than freezing the terminal.
+7. **Race with fast commands.** A command can change a file before bbx has read
+   its start marker. The approved fix, the shell's `$EPOCHREALTIME` in the marker
+   plus an mtime comparison, was built and then **replaced**:
+   - measured on 2026-10-20: `echo hi > f.txt` (a bash builtin, so no new process)
+     beat bbx **20/20** times, so the diff was lost, while `sed -i` never did. This
+     is the classic `echo … >> ~/.bashrc` setup step;
+   - the mtime comparison also flagged files changed by the *previous* command a
+     few milliseconds earlier (pasted command sequences) as changed by this one;
+   - **instead, a handshake:** with `--track-files`, bbx creates a private pipe
+     (`bbx-<nonce>.ack`, mode 0600, next to the rcfile, removed at the end). After
+     sending the `C` marker the hook waits (`read -t 2`) until bbx answers that its
+     "before" copy is taken; answers left over from a timed-out wait are drained
+     first. bbx answers every start marker, and every unparsable marker, even when
+     there is nothing to check. Result: 20/20 diffs for both cases. The extra cost
+     is 0.14 ms per command, or about 0.6 ms with a file (see testing.md). Without
+     `--track-files` nothing changes: no pipe, no waiting.
+   - The `C` marker keeps its two fields; ADR 002's format is unchanged.
+8. **Diff library:** `similar` (already in the build through `insta`, same
+   author), with a 300 ms limit after which the diff gets coarser, never wrong.
 
 Recorded as an optional field on the `command` event (additive, so schema v1
-readers ignore it):
+readers ignore it), omitted when nothing changed:
 
 ```json
 "files":[{"path":"/home/user/project/CLAUDE.md","change":"modified",
@@ -92,10 +113,12 @@ readers ignore it):
 ```
 
 `skipped` says why there is no diff (`binary`, `too_large`, `unreadable`,
-`sensitive`, `deleted`, `missed_start`), so a report can say so instead of being
+`sensitive`, `deleted`, `not_a_file`), so a report can say so instead of being
 silently incomplete.
 
-New on disk: an optional `diffs/` folder in the session directory.
+New on disk: an optional `diffs/` folder in the session directory, and
+`"track_files": true` in `meta.json`. The flag lets a reader tell "nothing
+changed" apart from "not tracked".
 
 ## Consequences
 
@@ -108,4 +131,6 @@ New on disk: an optional `diffs/` folder in the session directory.
 - Files changed without being named in the command aren't tracked; option B
   (inotify through `rustix`, no new dependency) remains a later extension.
 - Memory: at most 16 × 1 MiB of "before" copies while a command runs.
+- Not tracked: lines bash runs without a `DEBUG` trap (function definitions,
+  `( … )` subshells; see ADR 002), since their start marker comes only after they ran.
 - `similar` moves from a dev-dependency (via `insta`) to a normal dependency.

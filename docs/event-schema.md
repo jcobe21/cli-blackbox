@@ -56,6 +56,23 @@ Written when a command **finishes**, since only then are all its fields known.
 | `ended_at`   | string          | RFC 3339 UTC.                                              |
 | `exit_code`  | integer \| null | Exit status; `null` if it couldn't be determined.          |
 | `output`     | object          | `{ "offset": int, "len": int }`: byte range in `output.raw`. |
+| `files`      | array           | Optional (added 2026-10-20). Only with `bbx start --track-files`, and omitted when the command changed none of the files it named. One object per file, see below. |
+
+#### `files` entries ([ADR 003](decisions/003-file-change-tracking.md))
+
+Nothing from the file itself is in the event; its content, when allowed, is only
+in the diff file.
+
+| Field           | Type            | Meaning                                                   |
+|-----------------|-----------------|-----------------------------------------------------------|
+| `path`          | string          | Absolute path (its folder resolved through symlinks).      |
+| `change`        | string          | `created`, `modified` or `deleted`.                        |
+| `size_before`   | integer \| null | Size in bytes before; `null` if it didn't exist or isn't a regular file. |
+| `size_after`    | integer \| null | Size in bytes after; same rules.                           |
+| `lines_added`   | integer \| null | Lines added; `null` if the content wasn't read (see `skipped`). |
+| `lines_removed` | integer \| null | Lines removed; same rules.                                 |
+| `diff`          | string \| null  | Session-relative path of the unified diff that includes this file, e.g. `diffs/18.diff` (one per command, named after the `command_start`'s `seq`). |
+| `skipped`       | string \| null  | Why there is no diff: `binary`, `too_large` (over 1 MiB), `unreadable`, `sensitive`, `deleted` (old content is never kept) or `not_a_file` (a folder). |
 
 ### `note`
 | Field  | Type   | Meaning                      |
@@ -93,7 +110,9 @@ so recording problems show up in the timeline.
 {"schema_version":1,"seq":1,"ts":"2026-10-16T18:02:14.950120Z","type":"command_start","cmd":"dmesg | tail","cwd":"/home/user/lab","started_at":"2026-10-16T18:02:14.950002Z","output_offset":512}
 {"schema_version":1,"seq":2,"ts":"2026-10-16T18:02:15.004211Z","type":"command","start_seq":1,"cmd":"dmesg | tail","cwd":"/home/user/lab","started_at":"2026-10-16T18:02:14.950002Z","ended_at":"2026-10-16T18:02:15.003990Z","exit_code":0,"output":{"offset":512,"len":2048}}
 {"schema_version":1,"seq":3,"ts":"2026-10-16T18:03:40.551870Z","type":"note","text":"restarted the db, now tests pass"}
-{"schema_version":1,"seq":4,"ts":"2026-10-16T18:09:02.000110Z","type":"session_end","exit_code":0}
+{"schema_version":1,"seq":4,"ts":"2026-10-16T18:05:10.200400Z","type":"command_start","cmd":"nano config.yaml","cwd":"/home/user/lab","started_at":"2026-10-16T18:05:10.200400Z","output_offset":2560}
+{"schema_version":1,"seq":5,"ts":"2026-10-16T18:05:41.090120Z","type":"command","start_seq":4,"cmd":"nano config.yaml","cwd":"/home/user/lab","started_at":"2026-10-16T18:05:10.200400Z","ended_at":"2026-10-16T18:05:41.089900Z","exit_code":0,"output":{"offset":2560,"len":9120},"files":[{"path":"/home/user/lab/config.yaml","change":"modified","size_before":412,"size_after":431,"lines_added":1,"lines_removed":1,"diff":"diffs/4.diff","skipped":null}]}
+{"schema_version":1,"seq":6,"ts":"2026-10-16T18:09:02.000110Z","type":"session_end","exit_code":0}
 ```
 
 ## Compatibility rules
@@ -105,5 +124,6 @@ so recording problems show up in the timeline.
 
 ## Possible additions
 
+- ~~File changes~~: added as the optional `files` field on `command` (2026-10-20).
 - **Inline output excerpt** on `command` (a capped copy of the output). Left out for
   now because `bbx show` can read the byte range from `output.raw`. Adding it would be additive.

@@ -30,9 +30,9 @@ Two rules that keep the end-to-end tests reliable:
   discards keys typed after Ctrl-C until the next prompt (standard behaviour,
   not specific to `bbx`).
 
-## Inventory (50 tests, 2026-10-20)
+## Inventory (75 tests, 2026-10-21)
 
-**Unit (28)**
+**Unit (50)**
 - `store` (11): microsecond UTC timestamps, event log matches the schema example
   (snapshot), never overwrites, round trip, tolerates unknown types and a cut-off
   last line, rejects corruption in the middle, atomic `meta.json`, safe slugs,
@@ -41,14 +41,26 @@ Two rules that keep the end-to-end tests reliable:
   split point** of the stream, foreign escape sequences pass through, broken /
   unterminated / oversized markers, unescaping, command pairing with exact byte
   ranges (snapshot), out-of-order markers (snapshot).
-- `recorder` (4): random nonce, rcfile order, OSC number shared with the hooks,
-  bash detection.
-- `cli` (2), `view` (3): includes "the closing `exit` isn't counted".
+- `files` (15): which words of a command line are files (arguments, quotes,
+  escapes, `~`, command boundaries, assignments, reserved words, redirections,
+  file descriptors, here-documents, comments, cap and duplicates), what only the
+  shell can expand, the sensitive-file list (22 positive, 6 negative paths),
+  symlinks to sensitive files, folder must exist; before/after comparison for
+  modified (diff snapshot), created (diff snapshot), deleted, unchanged, touched,
+  binary, non-UTF-8, sensitive, too large, folders.
+- `recorder` (8): random nonce, rcfile order, OSC number shared with the hooks,
+  bash detection, answer-pipe path quoted for bash, the pipe is a 0600 FIFO and is
+  removed; one diff file per command; commands without files cost nothing.
+- `cli` (4): definition valid, `--llm`, `--track-files`, **help texts** (5
+  snapshots: `-h`, `--help`, `start -h`, `start --help`, `list --help`).
+- `view` (3): includes "the closing `exit` isn't counted".
 
-**CLI (8):** help, version, missing subcommand, stubs, invalid LLM provider,
-refusal without a terminal (creates nothing), empty list, damaged session listed.
+**CLI (9):** help (including "the help guides the user": quick start, `--track-files`,
+"Never read", `bbx help start`), version, missing subcommand, stubs, invalid LLM
+provider, refusal without a terminal (creates nothing), empty list, damaged
+session listed.
 
-**End-to-end recording (13):** commands + exit codes + output; hidden-from-history
+**End-to-end recording (16):** commands + exit codes + output; hidden-from-history
 commands; nested `bbx start` refused; Ctrl-C (130) then continue; user's
 `PROMPT_COMMAND` string + `DEBUG`/`EXIT` traps + `$?` preserved; array
 `PROMPT_COMMAND`; `bbx list` after a recording; SIGTERM ends cleanly with the
@@ -56,9 +68,13 @@ running command left unfinished; empty and cancelled lines aren't commands;
 function definitions and subshells; heredoc + Unicode; background job doesn't
 hold the session open; `kill -9` leaves a readable "unfinished" session; non-bash
 shell refused; nested session refused before creating anything.
+**File tracking:** created / appended / `sed -i` / sensitive / untouched / deleted
+in quick succession, `meta.json` flag, no secret in any diff, and **the saved diffs
+recreate the file with GNU `patch`**; without the flag nothing is tracked and no
+pipe exists; the pipe is removed at the end.
 
 Stability: the full suite passed 10 times in a row, and 3 copies ran at the same
-time without failures.
+time without failures (re-checked 2026-10-21 with file tracking).
 
 ## Exploratory checks (2026-10-19)
 
@@ -84,6 +100,25 @@ Scripted with Python's `pty` module against the real binary.
 3. Fixing 2 exposed that function definitions and `( … )` subshells never trigger
    bash's `DEBUG` trap; they are now detected at the next prompt.
 
+## Exploratory checks: file tracking (2026-10-21)
+
+Scripted with Python's `pty` against the real binary.
+
+| Scenario | Result |
+|---|---|
+| 20× `echo hi > fN.txt` + 20× `sed -i s/a/A/ gN.txt`, typed back to back | First design (timestamps): `echo` missed the "before" copy **20/20**, `sed` 0/20. With the handshake: 20/20 diffs for both. |
+| `vi -u NONE app.conf`: change a word, add a line, `:wq` | `modified`, +2 −1, correct diff |
+| Back-to-back commands on the same file | Caught a false "created" from the timestamp design (an automated test now covers it); fixed by removing that design |
+
+Latency (`scripts/measure-latency.py`, release build, Enter → next prompt, median /
+p95 of 200):
+
+| | `true` | `echo x >> notes.txt` |
+|---|---|---|
+| plain bash | 0.10 / 0.12 ms | 0.19 / 0.27 ms |
+| `bbx start` | 1.63 / 1.81 ms | – |
+| `bbx start --track-files` | 1.77 / 1.95 ms | 2.26 / 3.44 ms |
+
 ## Manual checklist (M1 exit criterion)
 
 Still to be done by a person, in a real terminal window:
@@ -95,6 +130,8 @@ Still to be done by a person, in a real terminal window:
 - [ ] Ctrl-C stops `sleep 100`; the shell continues
 - [x] `exit`, then `bbx list` shows the session with the right number of commands
   (2026-10-20, after the count fix `dc313a2`)
+- [ ] `bbx start --track-files "files"`, edit a file with `nano`, `exit`: the
+  session folder has `diffs/` with your change, and `meta.json` says `track_files`
 - [ ] Over SSH: start a session, close the connection, log back in, `bbx list` shows it
 
 ### Manual run, 2026-10-20
@@ -109,6 +146,8 @@ in `output.raw` (for M4). Details in the
 
 ## Not tested yet
 
+- File tracking on a slow or stuck filesystem (the 1 s switch-off has no test).
+- File tracking with `nano` and `vim` by a person (scripted `vi` only).
 - A disk filling up during a recording (the code warns at the end; no test).
 - Prompt frameworks that rewrite `PROMPT_COMMAND` (bash-preexec, starship).
 - Older bash versions (4.x) as found on long-term-support servers.
