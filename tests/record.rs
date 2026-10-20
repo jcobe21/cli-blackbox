@@ -331,8 +331,8 @@ fn list_shows_recorded_session() {
     let row = out.lines().nth(1).unwrap();
     assert!(row.contains("-listed-session"), "{out}");
     assert!(row.ends_with("Listed session"), "{out}");
-    // `echo a` and `exit` are both commands.
-    assert!(row.contains("  2  "), "{out}");
+    // `echo a` counts; the `exit` that closed the session doesn't.
+    assert!(row.contains("  1  "), "{out}");
 }
 
 #[test]

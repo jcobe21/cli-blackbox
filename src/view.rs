@@ -7,7 +7,7 @@ use time::format_description::BorrowedFormatItem;
 use time::macros::format_description;
 use time::UtcOffset;
 
-use crate::store::{self, EventKind, Meta, SessionDir};
+use crate::store::{self, Event, EventKind, Meta, SessionDir};
 
 /// One row of `bbx list`.
 #[derive(Debug, PartialEq, Eq)]
@@ -66,13 +66,7 @@ fn row(session: &SessionDir, local: UtcOffset) -> Row {
 
     let meta = Meta::read(&session.path).ok();
     let commands = store::read_events(&session.path.join(store::EVENTS_FILE))
-        .map(|read| {
-            read.events
-                .iter()
-                .filter(|e| matches!(e.kind, EventKind::CommandStart { .. }))
-                .count()
-                .to_string()
-        })
+        .map(|read| count_commands(&read.events).to_string())
         .unwrap_or_else(|_| "?".into());
     let (started, duration, title) = match &meta {
         Some(meta) => (
@@ -97,6 +91,35 @@ fn row(session: &SessionDir, local: UtcOffset) -> Row {
         commands,
         title,
     }
+}
+
+/// Commands the user ran. The `exit`/`logout` that closed the session is
+/// left out: it is kept in the log (with its status), but counting it would
+/// make every finished session look one command longer than it was.
+fn count_commands(events: &[Event]) -> usize {
+    let starts: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::CommandStart { cmd, .. } => Some(cmd.as_str()),
+            _ => None,
+        })
+        .collect();
+    let ended = events
+        .iter()
+        .any(|e| matches!(e.kind, EventKind::SessionEnd { .. }));
+    match starts.last() {
+        Some(last) if ended && is_exit(last) => starts.len() - 1,
+        _ => starts.len(),
+    }
+}
+
+/// Same command lines the bash hook treats as ending the shell.
+fn is_exit(cmd: &str) -> bool {
+    let cmd = cmd.trim();
+    ["exit", "logout", "builtin exit"].iter().any(|word| {
+        cmd.strip_prefix(word)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+    })
 }
 
 /// Short human duration: `45s`, `12m 05s`, `3h 02m`.
@@ -125,6 +148,45 @@ mod tests {
             "3h 02m"
         );
         assert_eq!(format_duration(time::Duration::seconds(-5)), "0s");
+    }
+
+    fn start(cmd: &str) -> EventKind {
+        EventKind::CommandStart {
+            cmd: cmd.into(),
+            cwd: "/".into(),
+            started_at: store::Timestamp::now(),
+            output_offset: 0,
+        }
+    }
+
+    fn events(kinds: Vec<EventKind>) -> Vec<Event> {
+        kinds
+            .into_iter()
+            .zip(0..)
+            .map(|(kind, seq)| Event {
+                schema_version: 1,
+                seq,
+                ts: store::Timestamp::now(),
+                kind,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn closing_exit_is_not_counted() {
+        let end = || EventKind::SessionEnd { exit_code: Some(0) };
+        let count = |kinds| count_commands(&events(kinds));
+        assert_eq!(count(vec![start("ls"), start("exit"), end()]), 1);
+        assert_eq!(count(vec![start("ls"), start("exit 3 "), end()]), 1);
+        assert_eq!(count(vec![start("logout"), end()]), 0);
+        // Ctrl-D: nothing to leave out.
+        assert_eq!(count(vec![start("ls"), end()]), 1);
+        // `exit` refused (stopped jobs) and the user carried on.
+        assert_eq!(count(vec![start("exit"), start("ls"), end()]), 2);
+        // Still recording or killed: the last `exit` may not have closed it.
+        assert_eq!(count(vec![start("ls"), start("exit")]), 2);
+        // Only the exact word, not commands that start with it.
+        assert_eq!(count(vec![start("exiftool a.jpg"), end()]), 1);
     }
 
     #[test]
