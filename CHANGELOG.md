@@ -20,8 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clean shutdown on SIGTERM and SIGHUP; terminal settings restored on every exit
   path, including panics.
 - `BBX_SESSION_ID` inside a recording; nested recordings are refused.
-- Documentation: event schema, session layout, ADR 001 and ADR 002, features,
-  testing guide, development log, use cases.
+- Documentation: event schema, session layout, ADR 001, ADR 002 and ADR 003
+  (proposed), features, testing guide, development log, use cases.
 - `scripts/check.sh` and `scripts/measure-latency.py`.
 - Command-line skeleton: `note`, `attach`, `show` and `report` are accepted but
   not implemented yet.
+
+### Fixed
+
+- `bbx list` no longer counts the `exit` that closed a session as a command.

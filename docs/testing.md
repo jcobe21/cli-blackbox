@@ -30,7 +30,7 @@ Two rules that keep the end-to-end tests reliable:
   discards keys typed after Ctrl-C until the next prompt (standard behaviour,
   not specific to `bbx`).
 
-## Inventory (49 tests, 2026-10-19)
+## Inventory (50 tests, 2026-10-20)
 
 **Unit (28)**
 - `store` (11): microsecond UTC timestamps, event log matches the schema example
@@ -43,7 +43,7 @@ Two rules that keep the end-to-end tests reliable:
   ranges (snapshot), out-of-order markers (snapshot).
 - `recorder` (4): random nonce, rcfile order, OSC number shared with the hooks,
   bash detection.
-- `cli` (2), `view` (2).
+- `cli` (2), `view` (3): includes "the closing `exit` isn't counted".
 
 **CLI (8):** help, version, missing subcommand, stubs, invalid LLM provider,
 refusal without a terminal (creates nothing), empty list, damaged session listed.
@@ -88,13 +88,24 @@ Scripted with Python's `pty` module against the real binary.
 
 Still to be done by a person, in a real terminal window:
 
-- [ ] `bbx start "manual test"` shows your usual prompt and colors
+- [x] `bbx start "manual test"` shows your usual prompt and colors (2026-10-20)
 - [ ] Tab completion, arrow keys, Ctrl-R history search behave as usual
-- [ ] `vim` (or `vi`) and `less` open, scroll and quit normally
+- [ ] `vim` (or `vi`) and `less` open, scroll and quit normally (`nano` ✓ 2026-10-20)
 - [ ] Resize the window while in `less`: it redraws correctly
 - [ ] Ctrl-C stops `sleep 100`; the shell continues
-- [ ] `exit`, then `bbx list` shows the session with the right number of commands
+- [x] `exit`, then `bbx list` shows the session with the right number of commands
+  (2026-10-20, after the count fix `dc313a2`)
 - [ ] Over SSH: start a session, close the connection, log back in, `bbx list` shows it
+
+### Manual run, 2026-10-20
+
+GNOME Terminal, release musl binary, 13 min 30 s: `ls`, `nano CLAUDE.md`,
+`cd`/`ls`, `sudo dnf upgrade` (12 min, 4.4 MB of output, password typed), `exit`.
+All 8 commands recorded with correct folder, times and exit codes; the password
+is not in `output.raw`. Found: `exit` was counted as a command (fixed), progress
+bars make output large, Fedora's `OSC 3008` sequences put `machineid`/`bootid`
+in `output.raw` (for M4). Details in the
+[development log](development-log.md).
 
 ## Not tested yet
 

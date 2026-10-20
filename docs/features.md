@@ -1,6 +1,6 @@
 # Features: what works today
 
-> Last verified: **2026-10-19**, at commit `92fa38d` (milestone M1), on Fedora 44,
+> Last verified: **2026-10-20**, at commit `dc313a2` (milestone M1), on Fedora 44,
 > bash 5.3.9, Rust 1.99.1. How each item was checked is in [testing.md](testing.md).
 
 Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) only ·
@@ -11,7 +11,7 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | Command | Status | Notes |
 |---|---|---|
 | `bbx start "<title>"` | ✅ | Records a bash session until you type `exit` or press Ctrl-D. |
-| `bbx list` | ✅ | One row per session: id, start time, duration, number of commands, title. |
+| `bbx list` | ✅ | One row per session: id, start time, duration, number of commands (the closing `exit` isn't counted), title. |
 | `bbx note`, `bbx attach`, `bbx show` | ⏳ M2 | Print "not implemented yet". |
 | `bbx report` | ⏳ M3 (no LLM), M5 (LLM) | Prints "not implemented yet". |
 
@@ -31,7 +31,7 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | Function definitions and subshells `( … )`, with their exit code (output not attributed, see limits) | ✅ |
 | Commands hidden from history (`HISTCONTROL=ignorespace`) | ✅ |
 | Empty lines, cancelled lines, tab completion: **not** recorded as commands | ✅ |
-| Large output (5.4 MB from `seq 1 700000`) and binary output (`/dev/urandom`) | 🔎 |
+| Large output (5.4 MB from `seq 1 700000`, 4.4 MB from a real `sudo dnf upgrade`) and binary output (`/dev/urandom`) | 🔎 |
 | Session metadata: host, user, shell, folder, start/end time (`meta.json`) | ✅ |
 
 ### Your shell keeps working as usual ("zero friction")
@@ -41,7 +41,7 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | Your `~/.bashrc` is loaded (prompt, aliases, functions) | ✅ (test rc) / 🔎 (real Fedora rc) |
 | Your own `PROMPT_COMMAND` (string or array) and `DEBUG`/`EXIT` traps keep working | ✅ |
 | Your prompt still sees the right `$?` | ✅ |
-| Full-screen programs: `less`, `vi` | 🔎 |
+| Full-screen programs: `less`, `vi`, `nano` | 🔎 (`nano` by hand) |
 | Window resize reaches the shell (`stty size` 30×100 → 40×120) | 🔎 |
 | Other terminal integrations (OSC 133, etc.) pass through untouched | ✅ |
 | `bbx`'s markers never appear on screen or in `output.raw` | ✅ |
@@ -97,5 +97,9 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
   used by some prompt themes) may change the hook order. Not tested yet.
 - **`kill -9` of `bbx`** can't restore the terminal: type `reset` and press Enter.
 - **Ctrl-C pressed while `bbx` is starting** stops `bbx` itself, like any program.
-- **Not yet tested by a person in a real terminal window** (all checks so far are
-  scripted). This is the remaining step to close M1.
+- **Changes to files aren't noted:** `nano x` is recorded as a command, but not
+  whether `x` was saved or how it changed. Proposed in ADR 003.
+- **Progress bars make output large:** a 12-minute `dnf upgrade` stored 4.4 MB.
+  No per-command cap yet (open question).
+- **Partly tested by a person:** the first manual run (2026-10-20) passed; the
+  rest of the manual checklist in [testing.md](testing.md) closes M1.
