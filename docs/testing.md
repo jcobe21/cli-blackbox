@@ -60,20 +60,22 @@ Two rules that keep the end-to-end tests reliable:
   start/end sequence (full-screen, left out) and text around a full-screen
   program kept; terminal-setting sequences and DCS strings; blank-line trimming;
   invalid UTF-8; broken sequences don't swallow text.
-- `report::compact` (9): short output whole; similar runs (`ping`, padded
-  `[  9%]`/`[ 10%]`); blank runs; head + problem lines with context + tail with
+- `report::compact` (11): short output whole; similar runs (`ping`, padded
+  `[  9%]`/`[ 10%]`, lines differing only in quotes, but not problem lines); blank runs; head + problem lines with context + tail with
   exact skip counts; longer tail for failures; only the first 15 problem lines;
   collapsed runs counted in skips; problem words ignore case.
-- `report::template` (3): **full report snapshot** (every section: failure,
+- `report::template` (5): **full report snapshot** (every section: failure,
   note, attachment, full-screen editor with diff, Ctrl-C, never finished,
   warning, reproduce script with `patch`), empty session without tracking
   (snapshot), Markdown/shell escaping (backticks, `|`, quotes, long and
-  multi-line commands).
+  multi-line commands); **retries and untracked file commands** (snapshot shaped
+  like the 2026-10-21 SEMP session: retry linking, "Files touched", `cd x && rm y`
+  kept in the reproduce script); program and file-action detection.
 
-**CLI (11):** help (including "the help guides the user": quick start, `--track-files`,
+**CLI (12):** help (including "the help guides the user": quick start, `--track-files`,
 "Never read", `bbx help start`), version, missing subcommand, stubs, invalid LLM
 provider, `report --llm` not implemented yet, `report` of an unknown session
-points to `bbx list`, refusal without a terminal (creates nothing), empty list,
+points to `bbx list`, `report last` without sessions says how to record one, refusal without a terminal (creates nothing), empty list,
 damaged session listed.
 
 **End-to-end recording (17):** `bbx report` on a real recording (colour codes

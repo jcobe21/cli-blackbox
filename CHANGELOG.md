@@ -39,7 +39,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bbx report <id>` writes `report.md`, a readable account of a session made
   without an LLM: summary, timeline, each command with cleaned and trimmed output,
   what failed, files changed, how to reproduce, open questions (ADR 004).
+- Report: each failure says what was tried next (the next command with the same
+  program, within 5 commands) and whether it worked, or that it wasn't run again.
+- Report without `--track-files`: a "Files touched" section lists the commands
+  that removed, moved or copied files (`rm`, `mv`, `cp`, …), whose effect
+  nothing recorded.
+- `bbx report last` reports on the most recent session.
 
 ### Fixed
 
 - `bbx list` no longer counts the `exit` that closed a session as a command.
+- Report: "How to reproduce" dropped lines that start with `cd` or a viewer but
+  do more (`cd BSP && rm -r old`); they are kept now, followed by a fresh `cd`.
+- Report: lines that differ only in quoted text (git's `Submodule path '…':
+  checked out '…'`) are collapsed as similar; problem lines keep their names.

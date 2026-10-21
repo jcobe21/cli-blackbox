@@ -1,6 +1,6 @@
 # Features: what works today
 
-> Last verified: **2026-10-21** (milestone M1, file tracking, M3 report), on Fedora 44,
+> Last verified: **2026-10-22** (milestone M1, file tracking, M3 report), on Fedora 44,
 > bash 5.3.9, Rust 1.99.1. How each item was checked is in [testing.md](testing.md).
 
 Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) only ·
@@ -15,7 +15,7 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | `-h` / `--help` | ✅ | `-h` is a summary; `--help` adds a quick start, where sessions are kept and the environment variables. `bbx <command> --help` (or `bbx help <command>`) explains each command; `bbx start --help` lists exactly which files are never read. Unimplemented commands are marked as such. |
 | `bbx list` | ✅ | One row per session: id, start time, duration, number of commands (the closing `exit` isn't counted), title. |
 | `bbx note`, `bbx attach`, `bbx show` | ⏳ M2 | Print "not implemented yet". |
-| `bbx report <id>` | ✅ | Writes `report.md` in the session folder: a readable account, made on this machine without an LLM (see below). |
+| `bbx report <id>` | ✅ | Writes `report.md` in the session folder: a readable account, made on this machine without an LLM (see below). `bbx report last` for the most recent session. |
 | `bbx report --llm …` | ⏳ M5 | Prints "not implemented yet". |
 
 ## Recording (`bbx start`)
@@ -102,8 +102,10 @@ Made without an LLM, the same every time. Design and reasons:
 | Output cleaned: colours, window titles and Fedora's `OSC 3008` removed; progress bars (`\r` and cursor-up redraws) reduced to their final state | ✅ |
 | Full-screen programs (`nano`, `vi`, `less`): noted, their screen drawing left out | ✅ |
 | Long output trimmed: first 5 lines, lines that look like problems (`error`, `warning`, `denied`, …) with 1 line around them, last 20 (50 if the command failed) | ✅ |
-| Runs of similar lines (`ping`, build progress) collapsed to first and last | ✅ |
-| "How to reproduce": successful commands in order with `cd`; viewers (`ls`, `cat`…) and failed attempts left out; editor changes replayed with `patch` | ✅ (snapshot) |
+| Runs of similar lines (`ping`, build progress, git's `Submodule path '…'` lines) collapsed to first and last; problem lines only when they differ in numbers | ✅ |
+| "What failed": what was tried next (same program within 5 commands) and whether it worked, or "not run again". A fact, not a claim that it was the fix | ✅ (snapshot) |
+| "Files touched" (tracking off): commands that removed, moved or copied files (`rm`, `mv`, `cp`, `rsync`, `ln`, `dd`…), any part of `a && b` | ✅ (snapshot) |
+| "How to reproduce": successful commands in order with `cd`; viewers (`ls`, `cat`…) and failed attempts left out, but not lines that also do something (`cd x && rm y`); editor changes replayed with `patch` | ✅ (snapshot) |
 | The `exit` that closed the session is left out | ✅ |
 | Real sessions: 4.4 MB `dnf upgrade` → 157-line report in 0.04 s, keeping its one download error | 🔎 |
 | Output over 8 MiB: only its first 1 MiB and last 7 MiB are read, so memory stays bounded | not tested yet |
