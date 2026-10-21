@@ -62,6 +62,26 @@ fn stubbed_subcommand_fails_clearly() {
 }
 
 #[test]
+fn report_llm_pass_is_not_implemented_yet() {
+    bbx()
+        .args(["report", "x", "--llm", "ollama"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("`--llm` is not implemented yet"));
+}
+
+#[test]
+fn report_for_an_unknown_session_says_where_to_look() {
+    let data = tempfile::tempdir().unwrap();
+    bbx()
+        .args(["report", "20261021-000000-nope"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("bbx list"));
+}
+
+#[test]
 fn unknown_llm_provider_is_rejected() {
     bbx()
         .args(["report", "x", "--llm", "openai"])

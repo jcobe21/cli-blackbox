@@ -1,0 +1,152 @@
+---
+source: src/report/template.rs
+expression: "render(&sample(), offset)"
+---
+# Checkout API test fails
+
+- **When:** 2026-10-21 15:48:40 → 16:01:14 (UTC+02:00), 12m 34s
+- **Where:** user@lab-pc · /bin/bash · started in `/home/user/fpga`
+- **Session:** `20261021-154840-checkout-api-test-fails` · file tracking on
+
+> **Not redacted.** This report shows everything that was on screen, including any password or token that was printed. Check it before sharing.
+
+## Summary
+
+- 7 commands: 4 ok, 1 failed, 1 stopped with Ctrl-C, 1 never finished.
+- 1 file changed.
+- 1 note.
+- **Warning:** The recording didn't finish normally.
+
+## Timeline
+
+| # | Time | Took | Result | Command |
+|--:|---|--:|---|---|
+| 1 | 15:48:48 | 0.0s | ok | `ls` |
+| 2 | 15:49:00 | 1m 15s | exit 2 | `make sim` |
+|  | 15:50:18 |  | note | clk missing in the testbench |
+| 3 | 15:50:20 | 1m 00s | ok | `nano tb.vhd` |
+| 4 | 15:51:30 | 3m 50s | ok | `make sim \| tee sim.log` |
+| 5 | 15:55:30 | 0.0s | ok | `cat sim.log` |
+|  | 15:55:40 |  | attached | `/home/user/fpga/wave.png`, saved as `attachments/wave.png` |
+| 6 | 15:57:00 | 10.0s | Ctrl-C (130) | `ping fpga-board` |
+| 7 | 16:00:20 |  | never finished | `tail -f /var/log/messages` |
+
+## Commands
+
+### 1. `ls`
+
+15:48:48 · 0.0s · ok · in `/home/user/fpga`
+
+```text
+build  top.vhd  tb.vhd
+```
+
+### 2. `make sim`
+
+15:49:00 · 1m 15s · exit 2
+
+```text
+[  1%] compiling unit_1.vhd
+[… 58 similar lines …]
+[ 60%] compiling unit_60.vhd
+tb.vhd:42: error: 'clk' is not declared
+make: *** [sim] Error 2
+```
+
+### 3. `nano tb.vhd`
+
+15:50:20 · 1m 00s · ok
+
+Full-screen program: its screen is not shown.
+
+Files changed:
+
+- `/home/user/fpga/tb.vhd`: modified, +1 −0
+
+```diff
+--- a/home/user/fpga/tb.vhd
++++ b/home/user/fpga/tb.vhd
+@@ -40,2 +40,3 @@
+ architecture sim of tb is
++  signal clk : std_logic := '0';
+ begin
+```
+
+### 4. `make sim | tee sim.log`
+
+15:51:30 · 3m 50s · ok
+
+```text
+progress 100%
+simulation passed
+```
+
+### 5. `cat sim.log`
+
+15:55:30 · 0.0s · ok
+
+```text
+simulation passed
+```
+
+### 6. `ping fpga-board`
+
+15:57:00 · 10.0s · Ctrl-C (130) · in `/tmp`
+
+```text
+64 bytes: seq=1
+^C
+```
+
+### 7. `tail -f /var/log/messages`
+
+16:00:20 · never finished
+
+No output.
+
+## What failed
+
+- **#2** `make sim`: exit 2
+
+  ```text
+  [ 58%] compiling unit_58.vhd
+  [ 59%] compiling unit_59.vhd
+  [ 60%] compiling unit_60.vhd
+  tb.vhd:42: error: 'clk' is not declared
+  make: *** [sim] Error 2
+  ```
+
+- **#6** `ping fpga-board`: Ctrl-C (130)
+
+  ```text
+  64 bytes: seq=1
+  ^C
+  ```
+
+
+## Files changed
+
+| File | Change | Lines | By | Diff |
+|---|---|--:|--:|---|
+| `/home/user/fpga/tb.vhd` | modified | +1 −0 | #3 | `diffs/5.diff` |
+
+## How to reproduce
+
+The commands that succeeded, in order. Failed attempts and commands that only look at things (`ls`, `cat`, …) are left out.
+
+```bash
+cd /home/user/fpga
+# nano tb.vhd: the edit is replayed with
+patch -d / -p1 < /data/sessions/20261021-154840-checkout-api-test-fails/diffs/5.diff
+make sim | tee sim.log
+```
+
+## Open questions
+
+- **#6** `ping fpga-board` was stopped with Ctrl-C: on purpose, or because it hung?
+- **#7** `tail -f /var/log/messages` never finished: did it hang, or did the session end while it ran?
+- The recording didn't finish normally.
+
+---
+
+*Written by bbx 0.1.0 from the recorded session, without an LLM. Full output: `output.raw` in the session folder.*

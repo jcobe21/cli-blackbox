@@ -22,18 +22,20 @@ Quick start:
   bbx start \"api timeout test\"    record a session; type `exit` to stop
   bbx start --track-files \"fix\"   ...and save the changes made to files
   bbx list                        see your recorded sessions
+  bbx report <id>                 write report.md, a readable account
 
 Sessions are kept in ~/.local/share/cli-blackbox/sessions/<id>/:
   meta.json      title, host, user, start and end time
   events.jsonl   one line per event (command started, finished, ...)
   output.raw     the terminal output exactly as you saw it
   diffs/         with --track-files: the changes made to files
+  report.md      written by `bbx report`
 
 Environment:
   BBX_DATA_DIR     keep sessions in $BBX_DATA_DIR/sessions/ instead
   BBX_SESSION_ID   set inside a recording; bbx refuses to nest recordings
 
-`note`, `attach`, `show` and `report` are planned and not implemented yet.";
+`note`, `attach` and `show` are planned and not implemented yet.";
 
 const START_LONG_ABOUT: &str = "\
 Start a recorded bash session.
@@ -90,6 +92,22 @@ Columns:
 A `?` means part of the session's files is damaged. The session is still
 listed so you can look at what was saved.";
 
+const REPORT_LONG_ABOUT: &str = "\
+Write a readable Markdown report of a session.
+
+The report is saved as report.md in the session folder (replacing an older
+one) and has: a summary, a timeline, every command with its output, what
+failed, the files changed (with --track-files), the commands to reproduce
+the work, and open questions.
+
+Output is cleaned up: colours and progress-bar redraws are removed, and
+full-screen programs (nano, vi, less) are noted instead of shown. Long
+output is trimmed to its start, the lines that look like errors or
+warnings, and its end; the full output stays in output.raw.
+
+The report is made on this machine, without an LLM, and is not redacted:
+it contains everything that was on screen. Check it before sharing.";
+
 /// A flight recorder for technical terminal sessions.
 #[derive(Debug, Parser)]
 #[command(
@@ -134,12 +152,12 @@ pub enum Command {
         /// Session id (as printed by `bbx list`).
         id: String,
     },
-    /// Generate a Markdown report for a session [not implemented yet].
+    /// Write a readable Markdown report of a session.
+    #[command(long_about = REPORT_LONG_ABOUT)]
     Report {
         /// Session id (as printed by `bbx list`).
         id: String,
-        /// Optionally enrich the report with an LLM. Without this flag the
-        /// report is fully deterministic and nothing leaves the machine.
+        /// Also have an LLM write up the report [not implemented yet].
         #[arg(long, value_enum)]
         llm: Option<LlmChoice>,
     },

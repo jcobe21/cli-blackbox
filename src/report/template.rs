@@ -1,0 +1,687 @@
+//! Renders a loaded [`Session`] as Markdown (ADR 004, point 3).
+//!
+//! Pure function of its input, so the output is snapshot-tested: the same
+//! session and time zone always give the same bytes.
+
+use std::fmt::Write as _;
+
+use time::format_description::BorrowedFormatItem;
+use time::macros::format_description;
+use time::UtcOffset;
+
+use super::compact;
+use super::{Command, Entry, Session};
+use crate::store::{Change, FileChange, Skip, Timestamp};
+
+/// Diff lines shown per command before pointing to the diff file.
+const MAX_DIFF_LINES: usize = 60;
+/// Command text in the timeline table and headings is shortened beyond this.
+const MAX_CMD_CHARS: usize = 80;
+/// Output lines quoted under "What failed".
+const FAILED_TAIL: usize = 5;
+
+/// Commands left out of "How to reproduce" when they don't redirect output:
+/// they only look at things.
+const VIEWERS: &[&str] = &[
+    "ls", "ll", "pwd", "cat", "less", "more", "head", "tail", "man", "clear", "history",
+];
+/// Interactive editors, whose recorded changes are replayed with `patch`.
+const EDITORS: &[&str] = &[
+    "nano", "pico", "vi", "vim", "nvim", "view", "emacs", "micro", "joe", "mcedit", "ne", "hx",
+    "kak",
+];
+
+const DATE: &[BorrowedFormatItem<'static>] = format_description!("[year]-[month]-[day]");
+const TIME: &[BorrowedFormatItem<'static>] = format_description!("[hour]:[minute]:[second]");
+const OFFSET: &[BorrowedFormatItem<'static>] =
+    format_description!("[offset_hour sign:mandatory]:[offset_minute]");
+
+pub fn render(session: &Session, local: UtcOffset) -> String {
+    let mut md = String::new();
+    let commands: Vec<&Command> = session
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            Entry::Command(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+
+    header(&mut md, session, local);
+    summary(&mut md, session, &commands);
+    timeline(&mut md, session, local);
+    command_details(&mut md, &commands, local);
+    what_failed(&mut md, &commands);
+    if session.meta.track_files {
+        files_changed(&mut md, &commands);
+    }
+    reproduce(&mut md, session, &commands);
+    open_questions(&mut md, session, &commands);
+    let _ = writeln!(
+        md,
+        "---\n\n*Written by bbx {} from the recorded session, without an LLM. \
+         Full output: `output.raw` in the session folder.*",
+        env!("CARGO_PKG_VERSION")
+    );
+    md
+}
+
+fn header(md: &mut String, session: &Session, local: UtcOffset) {
+    let meta = &session.meta;
+    let start = meta.started_at.datetime().to_offset(local);
+    let when = match meta.ended_at {
+        Some(end) => {
+            let end_local = end.datetime().to_offset(local);
+            let end_text = if end_local.date() == start.date() {
+                fmt(end_local, TIME)
+            } else {
+                format!("{} {}", fmt(end_local, DATE), fmt(end_local, TIME))
+            };
+            format!(
+                "{} {} → {} (UTC{}), {}",
+                fmt(start, DATE),
+                fmt(start, TIME),
+                end_text,
+                fmt(start, OFFSET),
+                crate::view::format_duration(end.datetime() - meta.started_at.datetime())
+            )
+        }
+        None => format!(
+            "{} {} (UTC{}), did not finish normally",
+            fmt(start, DATE),
+            fmt(start, TIME),
+            fmt(start, OFFSET)
+        ),
+    };
+    let tracking = if meta.track_files {
+        "file tracking on"
+    } else {
+        "file tracking off"
+    };
+    let _ = write!(
+        md,
+        "# {}\n\n\
+         - **When:** {when}\n\
+         - **Where:** {}@{} · {} · started in {}\n\
+         - **Session:** {} · {tracking}\n\n\
+         > **Not redacted.** This report shows everything that was on screen, \
+         including any password or token that was printed. Check it before sharing.\n\n",
+        meta.title.trim(),
+        meta.user,
+        meta.host,
+        meta.shell,
+        code(&meta.cwd),
+        code(&session.id),
+    );
+}
+
+fn summary(md: &mut String, session: &Session, commands: &[&Command]) {
+    md.push_str("## Summary\n\n");
+    let count = |f: fn(&Command) -> bool| commands.iter().filter(|c| f(c)).count();
+    let parts: Vec<String> = [
+        (count(|c| c.finished() && c.exit_code == Some(0)), "ok"),
+        (count(Command::failed), "failed"),
+        (count(Command::interrupted), "stopped with Ctrl-C"),
+        (count(|c| !c.finished()), "never finished"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{n} {what}"))
+    .collect();
+    let _ = if parts.is_empty() {
+        writeln!(md, "- No commands were run.")
+    } else {
+        writeln!(
+            md,
+            "- {}: {}.",
+            plural(commands.len(), "command", "commands"),
+            parts.join(", ")
+        )
+    };
+    if session.meta.track_files {
+        let files = changed_paths(commands).len();
+        let _ = writeln!(md, "- {} changed.", plural(files, "file", "files"));
+    } else {
+        md.push_str(
+            "- File tracking was off: edits made with commands aren't recorded \
+             (`bbx start --track-files` records them).\n",
+        );
+    }
+    let notes = session
+        .entries
+        .iter()
+        .filter(|e| matches!(e, Entry::Note { .. }))
+        .count();
+    if notes > 0 {
+        let _ = writeln!(md, "- {}.", plural(notes, "note", "notes"));
+    }
+    for warning in &session.warnings {
+        let _ = writeln!(md, "- **Warning:** {warning}");
+    }
+    md.push('\n');
+}
+
+fn timeline(md: &mut String, session: &Session, local: UtcOffset) {
+    md.push_str("## Timeline\n\n");
+    if session.entries.is_empty() {
+        md.push_str("Nothing was recorded.\n\n");
+        return;
+    }
+    md.push_str("| # | Time | Took | Result | Command |\n|--:|---|--:|---|---|\n");
+    for entry in &session.entries {
+        let _ = match entry {
+            Entry::Command(c) => writeln!(
+                md,
+                "| {} | {} | {} | {} | {} |",
+                c.number,
+                clock(c.started_at, local),
+                took(c),
+                result(c),
+                table_cell(&code(&short(&c.cmd)))
+            ),
+            Entry::Note { at, text } => writeln!(
+                md,
+                "|  | {} |  | note | {} |",
+                clock(*at, local),
+                table_cell(&short(text))
+            ),
+            Entry::Attachment {
+                at,
+                original_path,
+                stored_as,
+            } => writeln!(
+                md,
+                "|  | {} |  | attached | {}, saved as {} |",
+                clock(*at, local),
+                table_cell(&code(original_path)),
+                table_cell(&code(stored_as))
+            ),
+        };
+    }
+    md.push('\n');
+}
+
+fn command_details(md: &mut String, commands: &[&Command], local: UtcOffset) {
+    if commands.is_empty() {
+        return;
+    }
+    md.push_str("## Commands\n\n");
+    let mut cwd: Option<&str> = None;
+    for c in commands {
+        let _ = writeln!(md, "### {}. {}\n", c.number, code(&short(&c.cmd)));
+        if short(&c.cmd) != c.cmd {
+            fenced(md, "bash", c.cmd.lines());
+        }
+        let mut facts = vec![clock(c.started_at, local), result(c)];
+        if c.finished() {
+            facts.insert(1, took(c));
+        }
+        if cwd != Some(c.cwd.as_str()) {
+            facts.push(format!("in {}", code(&c.cwd)));
+            cwd = Some(&c.cwd);
+        }
+        let _ = writeln!(md, "{}\n", facts.join(" · "));
+
+        if c.output.full_screen {
+            md.push_str("Full-screen program: its screen is not shown.\n\n");
+        }
+        let lines = compact::compact(&c.output.lines, c.failed() || !c.finished());
+        if !lines.is_empty() {
+            fenced(md, "text", lines.iter().map(String::as_str));
+        } else if !c.output.full_screen {
+            md.push_str("No output.\n\n");
+        }
+
+        if !c.files.is_empty() {
+            md.push_str("Files changed:\n\n");
+            for f in &c.files {
+                let _ = writeln!(md, "- {}", file_line(f));
+            }
+            md.push('\n');
+        }
+        if let Some((path, text)) = &c.diff {
+            let all: Vec<&str> = text.lines().collect();
+            fenced(md, "diff", all.iter().take(MAX_DIFF_LINES).copied());
+            if all.len() > MAX_DIFF_LINES {
+                let _ = writeln!(
+                    md,
+                    "{} more diff lines in {}.\n",
+                    all.len() - MAX_DIFF_LINES,
+                    code(path)
+                );
+            }
+        }
+    }
+}
+
+fn what_failed(md: &mut String, commands: &[&Command]) {
+    md.push_str("## What failed\n\n");
+    let failed: Vec<&&Command> = commands
+        .iter()
+        .filter(|c| c.failed() || c.interrupted())
+        .collect();
+    if failed.is_empty() {
+        md.push_str("Nothing failed.\n\n");
+        return;
+    }
+    for c in failed {
+        let _ = writeln!(
+            md,
+            "- **#{}** {}: {}",
+            c.number,
+            code(&short(&c.cmd)),
+            result(c)
+        );
+        let tail = &c.output.lines[c.output.lines.len().saturating_sub(FAILED_TAIL)..];
+        if !tail.is_empty() {
+            md.push('\n');
+            let mut block = String::new();
+            fenced(&mut block, "text", tail.iter().map(String::as_str));
+            // Indented so the block belongs to the list item.
+            for line in block.lines() {
+                let _ = writeln!(md, "{}", format!("  {line}").trim_end());
+            }
+        }
+    }
+    md.push('\n');
+}
+
+fn files_changed(md: &mut String, commands: &[&Command]) {
+    md.push_str("## Files changed\n\n");
+    let rows: Vec<(usize, &FileChange)> = commands
+        .iter()
+        .flat_map(|c| c.files.iter().map(|f| (c.number, f)))
+        .collect();
+    if rows.is_empty() {
+        md.push_str("No file named in a command was changed.\n\n");
+        return;
+    }
+    md.push_str("| File | Change | Lines | By | Diff |\n|---|---|--:|--:|---|\n");
+    for (number, f) in rows {
+        let diff = match (&f.diff, f.skipped) {
+            (Some(path), _) => code(path),
+            (None, Some(why)) => skip_reason(why).to_string(),
+            (None, None) => String::new(),
+        };
+        let _ = writeln!(
+            md,
+            "| {} | {} | {} | #{number} | {} |",
+            table_cell(&code(&f.path)),
+            change_word(f.change),
+            line_counts(f),
+            table_cell(&diff)
+        );
+    }
+    md.push('\n');
+}
+
+fn reproduce(md: &mut String, session: &Session, commands: &[&Command]) {
+    md.push_str("## How to reproduce\n\n");
+    let mut script: Vec<String> = Vec::new();
+    let mut cwd: Option<&str> = None;
+    for c in commands {
+        if !c.finished() || c.exit_code != Some(0) {
+            continue;
+        }
+        let words: Vec<&str> = c.cmd.split_whitespace().collect();
+        let sudo = words.first() == Some(&"sudo");
+        let program = words.get(usize::from(sudo)).copied().unwrap_or("");
+        let redirects = c.cmd.contains('>');
+        if program == "cd" || (VIEWERS.contains(&program) && !redirects) {
+            continue;
+        }
+        let editor = EDITORS.contains(&program);
+        // An editor that changed nothing recorded: nothing to repeat.
+        if editor && session.meta.track_files && c.files.is_empty() {
+            continue;
+        }
+        if cwd != Some(c.cwd.as_str()) {
+            script.push(format!("cd {}", shell_quote(&c.cwd)));
+            cwd = Some(&c.cwd);
+        }
+        match &c.diff {
+            Some((rel, _)) if editor && c.files.iter().all(|f| f.diff.is_some()) => {
+                let diff = session.dir.join(rel);
+                script.push(format!("# {}: the edit is replayed with", c.cmd.trim()));
+                script.push(format!(
+                    "{}patch -d / -p1 < {}",
+                    if sudo { "sudo " } else { "" },
+                    shell_quote(&diff.to_string_lossy())
+                ));
+            }
+            _ => script.push(c.cmd.trim_end().to_string()),
+        }
+    }
+    if script.is_empty() {
+        md.push_str("No successful command changed anything to repeat.\n\n");
+        return;
+    }
+    md.push_str(
+        "The commands that succeeded, in order. Failed attempts and commands \
+         that only look at things (`ls`, `cat`, …) are left out.\n\n",
+    );
+    fenced(md, "bash", script.iter().map(String::as_str));
+}
+
+fn open_questions(md: &mut String, session: &Session, commands: &[&Command]) {
+    md.push_str("## Open questions\n\n");
+    let mut items = Vec::new();
+    for c in commands {
+        if !c.finished() {
+            items.push(format!(
+                "**#{}** {} never finished: did it hang, or did the session end while it ran?",
+                c.number,
+                code(&short(&c.cmd))
+            ));
+        } else if c.interrupted() {
+            items.push(format!(
+                "**#{}** {} was stopped with Ctrl-C: on purpose, or because it hung?",
+                c.number,
+                code(&short(&c.cmd))
+            ));
+        }
+    }
+    items.extend(session.warnings.iter().cloned());
+    if items.is_empty() {
+        md.push_str("None that the recorder could detect.\n\n");
+        return;
+    }
+    for item in items {
+        let _ = writeln!(md, "- {item}");
+    }
+    md.push('\n');
+}
+
+// ---- small helpers -------------------------------------------------------
+
+fn fmt(dt: time::OffsetDateTime, format: &[BorrowedFormatItem<'_>]) -> String {
+    // Formatting a valid date with a fixed description can't fail.
+    dt.format(format).unwrap_or_default()
+}
+
+fn clock(ts: Timestamp, local: UtcOffset) -> String {
+    fmt(ts.datetime().to_offset(local), TIME)
+}
+
+fn took(c: &Command) -> String {
+    let Some(end) = c.ended_at else {
+        return String::new();
+    };
+    let d = end.datetime() - c.started_at.datetime();
+    if d.whole_seconds() < 60 {
+        format!("{:.1}s", d.as_seconds_f64().max(0.0))
+    } else {
+        crate::view::format_duration(d)
+    }
+}
+
+fn result(c: &Command) -> String {
+    match (c.finished(), c.exit_code) {
+        (false, _) => "never finished".into(),
+        (true, Some(0)) => "ok".into(),
+        (true, Some(130)) => "Ctrl-C (130)".into(),
+        (true, Some(127)) => "not found (127)".into(),
+        (true, Some(n)) => format!("exit {n}"),
+        (true, None) => "unknown".into(),
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// First line of a command, shortened for headings and tables.
+fn short(text: &str) -> String {
+    let first = text.trim().lines().next().unwrap_or("");
+    let multi_line = text.trim().lines().nth(1).is_some();
+    if first.chars().count() > MAX_CMD_CHARS {
+        let cut: String = first.chars().take(MAX_CMD_CHARS - 1).collect();
+        format!("{cut}…")
+    } else if multi_line {
+        format!("{first} …")
+    } else {
+        first.to_string()
+    }
+}
+
+/// Inline code that survives backticks in the text.
+fn code(text: &str) -> String {
+    let longest = longest_backtick_run(text);
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// GitHub tables split cells on `|`, even inside code.
+fn table_cell(text: &str) -> String {
+    text.replace('|', "\\|")
+}
+
+/// A fenced block whose fence is longer than any backtick run inside it.
+fn fenced<'a>(md: &mut String, lang: &str, lines: impl Iterator<Item = &'a str> + Clone) {
+    let longest = lines.clone().map(longest_backtick_run).max().unwrap_or(0);
+    let fence = "`".repeat((longest + 1).max(3));
+    let _ = writeln!(md, "{fence}{lang}");
+    for line in lines {
+        let _ = writeln!(md, "{line}");
+    }
+    let _ = writeln!(md, "{fence}\n");
+}
+
+fn longest_backtick_run(text: &str) -> usize {
+    text.split(|c| c != '`').map(str::len).max().unwrap_or(0)
+}
+
+/// Quotes a path for bash only when needed.
+fn shell_quote(text: &str) -> String {
+    let safe = |c: char| c.is_ascii_alphanumeric() || "/._-+,:@%".contains(c);
+    if !text.is_empty() && text.chars().all(safe) {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
+fn changed_paths<'a>(commands: &[&'a Command]) -> Vec<&'a str> {
+    let mut paths: Vec<&str> = commands
+        .iter()
+        .flat_map(|c| c.files.iter().map(|f| f.path.as_str()))
+        .collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+fn file_line(f: &FileChange) -> String {
+    let mut line = format!("{}: {}", code(&f.path), change_word(f.change));
+    let counts = line_counts(f);
+    if !counts.is_empty() {
+        let _ = write!(line, ", {counts}");
+    }
+    if let Some(why) = f.skipped {
+        let _ = write!(line, " ({})", skip_reason(why));
+    }
+    line
+}
+
+fn change_word(change: Change) -> &'static str {
+    match change {
+        Change::Created => "created",
+        Change::Modified => "modified",
+        Change::Deleted => "deleted",
+    }
+}
+
+fn line_counts(f: &FileChange) -> String {
+    match (f.lines_added, f.lines_removed) {
+        (Some(a), Some(r)) => format!("+{a} −{r}"),
+        _ => String::new(),
+    }
+}
+
+fn skip_reason(why: Skip) -> &'static str {
+    match why {
+        Skip::Binary => "binary, not read",
+        Skip::TooLarge => "over 1 MiB, not read",
+        Skip::Unreadable => "could not be read",
+        Skip::Sensitive => "sensitive file, never read",
+        Skip::Deleted => "old content is never kept",
+        Skip::NotAFile => "folder or special file",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::report::clean::{self, CleanOutput};
+    use crate::store::Meta;
+    use time::macros::datetime;
+
+    fn at(secs: i64) -> Timestamp {
+        Timestamp::from_datetime(datetime!(2026-10-21 13:48:40 UTC) + time::Duration::seconds(secs))
+    }
+
+    fn command(number: usize, cmd: &str, cwd: &str, start: i64, end: Option<i64>) -> Command {
+        Command {
+            number,
+            cmd: cmd.into(),
+            cwd: cwd.into(),
+            started_at: at(start),
+            ended_at: end.map(at),
+            exit_code: end.map(|_| 0),
+            output: CleanOutput::default(),
+            files: Vec::new(),
+            diff: None,
+        }
+    }
+
+    fn meta(track_files: bool) -> Meta {
+        Meta {
+            schema_version: 1,
+            title: "Checkout API test fails".into(),
+            host: "lab-pc".into(),
+            user: "user".into(),
+            shell: "/bin/bash".into(),
+            cwd: "/home/user/fpga".into(),
+            started_at: at(0),
+            ended_at: Some(at(754)),
+            track_files,
+        }
+    }
+
+    /// A session with one of everything the report has to show.
+    fn sample() -> Session {
+        let mut ls = command(1, "ls", "/home/user/fpga", 8, Some(8));
+        ls.output = clean::clean(b"\x1b[01;34mbuild\x1b[0m  top.vhd  tb.vhd\r\n");
+
+        let mut make = command(2, "make sim", "/home/user/fpga", 20, Some(95));
+        make.exit_code = Some(2);
+        let mut raw = String::new();
+        for i in 1..=60 {
+            raw.push_str(&format!("[{i:3}%] compiling unit_{i}.vhd\r\n"));
+        }
+        raw.push_str("tb.vhd:42: error: 'clk' is not declared\r\nmake: *** [sim] Error 2\r\n");
+        make.output = clean::clean(raw.as_bytes());
+
+        let mut nano = command(3, "nano tb.vhd", "/home/user/fpga", 100, Some(160));
+        nano.output = clean::clean(b"\x1b[?1049h\x1b[H\x1b[2Jdrawing\x1b[?1049l\r");
+        nano.files = vec![FileChange {
+            path: "/home/user/fpga/tb.vhd".into(),
+            change: Change::Modified,
+            size_before: Some(900),
+            size_after: Some(931),
+            lines_added: Some(1),
+            lines_removed: Some(0),
+            diff: Some("diffs/5.diff".into()),
+            skipped: None,
+        }];
+        nano.diff = Some((
+            "diffs/5.diff".into(),
+            "--- a/home/user/fpga/tb.vhd\n+++ b/home/user/fpga/tb.vhd\n@@ -40,2 +40,3 @@\n \
+             architecture sim of tb is\n+  signal clk : std_logic := '0';\n begin\n"
+                .into(),
+        ));
+
+        let mut sim = command(
+            4,
+            "make sim | tee sim.log",
+            "/home/user/fpga",
+            170,
+            Some(400),
+        );
+        sim.output = clean::clean(b"progress 10%\rprogress 100%\r\nsimulation passed\r\n");
+
+        let mut cat = command(5, "cat sim.log", "/home/user/fpga", 410, Some(410));
+        cat.output = clean::clean(b"simulation passed\r\n");
+
+        let mut ping = command(6, "ping fpga-board", "/tmp", 500, Some(510));
+        ping.exit_code = Some(130);
+        ping.output = clean::clean(b"64 bytes: seq=1\r\n^C\r\n");
+
+        let tail = command(7, "tail -f /var/log/messages", "/tmp", 700, None);
+
+        Session {
+            id: "20261021-154840-checkout-api-test-fails".into(),
+            dir: PathBuf::from("/data/sessions/20261021-154840-checkout-api-test-fails"),
+            meta: meta(true),
+            entries: vec![
+                Entry::Command(ls),
+                Entry::Command(make),
+                Entry::Note {
+                    at: at(98),
+                    text: "clk missing in the testbench".into(),
+                },
+                Entry::Command(nano),
+                Entry::Command(sim),
+                Entry::Command(cat),
+                Entry::Attachment {
+                    at: at(420),
+                    original_path: "/home/user/fpga/wave.png".into(),
+                    stored_as: "attachments/wave.png".into(),
+                },
+                Entry::Command(ping),
+                Entry::Command(tail),
+            ],
+            warnings: vec!["The recording didn't finish normally.".into()],
+        }
+    }
+
+    #[test]
+    fn full_report() {
+        let offset = UtcOffset::from_hms(2, 0, 0).unwrap();
+        insta::assert_snapshot!(render(&sample(), offset));
+    }
+
+    #[test]
+    fn empty_session_without_tracking() {
+        let session = Session {
+            id: "20261021-160000-empty".into(),
+            dir: PathBuf::from("/data/sessions/20261021-160000-empty"),
+            meta: meta(false),
+            entries: Vec::new(),
+            warnings: Vec::new(),
+        };
+        insta::assert_snapshot!(render(&session, UtcOffset::UTC));
+    }
+
+    #[test]
+    fn markdown_specials_are_escaped() {
+        assert_eq!(code("ls"), "`ls`");
+        assert_eq!(code("echo `date`"), "`` echo `date` ``");
+        assert_eq!(table_cell(&code("a | b")), "`a \\| b`");
+        assert_eq!(short("for i in 1 2\ndo echo $i\ndone"), "for i in 1 2 …");
+        assert_eq!(short(&"x".repeat(100)).chars().count(), MAX_CMD_CHARS);
+        assert_eq!(shell_quote("/home/user/a b"), "'/home/user/a b'");
+        assert_eq!(shell_quote("/tmp/x.diff"), "/tmp/x.diff");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        let mut md = String::new();
+        fenced(&mut md, "text", ["```", "x"].into_iter());
+        assert!(md.starts_with("````text\n"));
+    }
+}

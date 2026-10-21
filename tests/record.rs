@@ -345,6 +345,37 @@ fn list_shows_recorded_session() {
 }
 
 #[test]
+fn report_turns_a_recording_into_readable_markdown() {
+    let mut s = Recorded::start("Report me", "");
+    let coloured = r"printf '\033[31mred text\033[0m\n'";
+    s.type_line(coloured);
+    s.wait_for_command(coloured);
+    s.type_line("false");
+    s.wait_for_command("false");
+    s.type_line("exit");
+    s.wait_for_exit();
+
+    let id = s.session_dir().unwrap().file_name().unwrap().to_owned();
+    assert_cmd::Command::cargo_bin("bbx")
+        .unwrap()
+        .arg("report")
+        .arg(&id)
+        .env("BBX_DATA_DIR", s.tmp.path().join("data"))
+        .assert()
+        .success()
+        .stderr(predicates::str::contains("report written to"));
+
+    let report = std::fs::read_to_string(s.session_dir().unwrap().join("report.md")).unwrap();
+    assert!(report.starts_with("# Report me\n"), "{report}");
+    assert!(report.contains("```text\nred text\n```"), "{report}");
+    assert!(report.contains("| exit 1 | `false` |"), "{report}");
+    assert!(report.contains("- **#2** `false`: exit 1"), "{report}");
+    assert!(!report.contains('\x1b'), "escape codes left: {report}");
+    // The `exit` that closed the session is not part of the work.
+    assert!(!report.contains("`exit`"), "{report}");
+}
+
+#[test]
 fn being_killed_ends_the_session_cleanly() {
     let mut s = Recorded::start("e2e sigterm", "");
     s.type_line("sleep 60");

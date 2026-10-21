@@ -1,0 +1,36 @@
+---
+source: src/report/template.rs
+expression: "render(&session, UtcOffset::UTC)"
+---
+# Checkout API test fails
+
+- **When:** 2026-10-21 13:48:40 → 14:01:14 (UTC+00:00), 12m 34s
+- **Where:** user@lab-pc · /bin/bash · started in `/home/user/fpga`
+- **Session:** `20261021-160000-empty` · file tracking off
+
+> **Not redacted.** This report shows everything that was on screen, including any password or token that was printed. Check it before sharing.
+
+## Summary
+
+- No commands were run.
+- File tracking was off: edits made with commands aren't recorded (`bbx start --track-files` records them).
+
+## Timeline
+
+Nothing was recorded.
+
+## What failed
+
+Nothing failed.
+
+## How to reproduce
+
+No successful command changed anything to repeat.
+
+## Open questions
+
+None that the recorder could detect.
+
+---
+
+*Written by bbx 0.1.0 from the recorded session, without an LLM. Full output: `output.raw` in the session folder.*

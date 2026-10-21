@@ -2,10 +2,11 @@ mod cli;
 mod files;
 mod parser;
 mod recorder;
+mod report;
 mod store;
 mod view;
 
-use anyhow::bail;
+use anyhow::{bail, Context};
 use clap::Parser;
 use time::UtcOffset;
 
@@ -28,7 +29,20 @@ fn main() -> anyhow::Result<()> {
         Command::Note { .. } => "note",
         Command::Attach { .. } => "attach",
         Command::Show { .. } => "show",
-        Command::Report { .. } => "report",
+        Command::Report { id, llm } => {
+            if llm.is_some() {
+                bail!("`--llm` is not implemented yet; `bbx report {id}` writes the report without it");
+            }
+            let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+            let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
+            let session = sessions
+                .into_iter()
+                .find(|s| s.id == id)
+                .with_context(|| format!("no session `{id}`; `bbx list` shows the ids"))?;
+            let path = report::write(&session, local)?;
+            eprintln!("bbx: report written to {}", path.display());
+            return Ok(());
+        }
     };
     bail!("`bbx {name}` is not implemented yet")
 }

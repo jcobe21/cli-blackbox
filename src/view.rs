@@ -114,7 +114,7 @@ fn count_commands(events: &[Event]) -> usize {
 }
 
 /// Same command lines the bash hook treats as ending the shell.
-fn is_exit(cmd: &str) -> bool {
+pub(crate) fn is_exit(cmd: &str) -> bool {
     let cmd = cmd.trim();
     ["exit", "logout", "builtin exit"].iter().any(|word| {
         cmd.strip_prefix(word)
@@ -123,7 +123,7 @@ fn is_exit(cmd: &str) -> bool {
 }
 
 /// Short human duration: `45s`, `12m 05s`, `3h 02m`.
-fn format_duration(d: time::Duration) -> String {
+pub(crate) fn format_duration(d: time::Duration) -> String {
     let secs = d.whole_seconds().max(0);
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     if h > 0 {
