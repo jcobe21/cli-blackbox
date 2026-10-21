@@ -19,6 +19,25 @@ const MAX_DIFF_LINES: usize = 60;
 const MAX_CMD_CHARS: usize = 80;
 /// Output lines quoted under "What failed".
 const FAILED_TAIL: usize = 5;
+/// How many commands after a failure are searched for another try with the
+/// same program. Further away it is more likely a new task than a retry.
+const RETRY_WINDOW: usize = 5;
+
+/// Programs that remove, move or overwrite files, with what they do. Without
+/// `--track-files` nothing records their effect, so the report lists them.
+const FILE_WRITERS: &[(&str, &str)] = &[
+    ("rm", "removed"),
+    ("rmdir", "removed"),
+    ("unlink", "removed"),
+    ("shred", "removed"),
+    ("mv", "moved"),
+    ("cp", "copied"),
+    ("rsync", "copied"),
+    ("install", "copied"),
+    ("ln", "linked"),
+    ("dd", "wrote"),
+    ("truncate", "truncated"),
+];
 
 /// Commands left out of "How to reproduce" when they don't redirect output:
 /// they only look at things.
@@ -54,6 +73,8 @@ pub fn render(session: &Session, local: UtcOffset) -> String {
     what_failed(&mut md, &commands);
     if session.meta.track_files {
         files_changed(&mut md, &commands);
+    } else {
+        files_touched(&mut md, &commands);
     }
     reproduce(&mut md, session, &commands);
     open_questions(&mut md, session, &commands);
@@ -142,10 +163,23 @@ fn summary(md: &mut String, session: &Session, commands: &[&Command]) {
         let files = changed_paths(commands).len();
         let _ = writeln!(md, "- {} changed.", plural(files, "file", "files"));
     } else {
-        md.push_str(
-            "- File tracking was off: edits made with commands aren't recorded \
-             (`bbx start --track-files` records them).\n",
-        );
+        let touched = commands
+            .iter()
+            .filter(|c| !file_actions(c).is_empty())
+            .count();
+        if touched > 0 {
+            let _ = writeln!(
+                md,
+                "- File tracking was off: {} removed, moved or copied files \
+                 with no record of what changed (see \"Files touched\").",
+                plural(touched, "command", "commands")
+            );
+        } else {
+            md.push_str(
+                "- File tracking was off: edits made with commands aren't recorded \
+                 (`bbx start --track-files` records them).\n",
+            );
+        }
     }
     let notes = session
         .entries
@@ -267,10 +301,11 @@ fn what_failed(md: &mut String, commands: &[&Command]) {
     for c in failed {
         let _ = writeln!(
             md,
-            "- **#{}** {}: {}",
+            "- **#{}** {}: {}.{}",
             c.number,
             code(&short(&c.cmd)),
-            result(c)
+            result(c),
+            retry(c, commands)
         );
         let tail = &c.output.lines[c.output.lines.len().saturating_sub(FAILED_TAIL)..];
         if !tail.is_empty() {
@@ -282,6 +317,68 @@ fn what_failed(md: &mut String, commands: &[&Command]) {
                 let _ = writeln!(md, "{}", format!("  {line}").trim_end());
             }
         }
+    }
+    // A quoted block already ends with a blank line.
+    if !md.ends_with("\n\n") {
+        md.push('\n');
+    }
+}
+
+/// What happened next to a failed command: the next command with the same
+/// program, if it came soon after. Said as a fact, not as "the fix": bbx
+/// can't tell whether it was one.
+fn retry(failed: &Command, commands: &[&Command]) -> String {
+    let program = first_program(&failed.cmd);
+    if program.is_empty() {
+        return String::new();
+    }
+    let mut later = commands
+        .iter()
+        .filter(|c| c.number > failed.number)
+        .filter(|c| first_program(&c.cmd) == program);
+    match later.next() {
+        Some(next) if next.number - failed.number <= RETRY_WINDOW => {
+            let outcome = if next.finished() && next.exit_code == Some(0) {
+                "it worked".to_string()
+            } else {
+                format!("it ended with {}", result(next))
+            };
+            format!(
+                " Tried again in **#{}** ({}): {outcome}.",
+                next.number,
+                code(&short(&next.cmd))
+            )
+        }
+        Some(_) => String::new(),
+        None => format!(" {} was not run again.", code(program)),
+    }
+}
+
+fn files_touched(md: &mut String, commands: &[&Command]) {
+    let rows: Vec<(&Command, Vec<&str>)> = commands
+        .iter()
+        .map(|c| (*c, file_actions(c)))
+        .filter(|(_, actions)| !actions.is_empty())
+        .collect();
+    if rows.is_empty() {
+        return;
+    }
+    md.push_str(
+        "## Files touched\n\n\
+         File tracking was off, so what these commands did to files isn't \
+         recorded. `cp` and `mv` replace files of the same name without asking. \
+         `bbx start --track-files` records the changes.\n\n\
+         | # | Did | Result | Command |\n|--:|---|---|---|\n",
+    );
+    for (c, actions) in rows {
+        let _ = writeln!(
+            md,
+            "| {} | {} | {} | {} |",
+            c.number,
+            actions.join(", "),
+            result(c),
+            table_cell(&code(&short(&c.cmd)))
+        );
     }
     md.push('\n');
 }
@@ -323,11 +420,16 @@ fn reproduce(md: &mut String, session: &Session, commands: &[&Command]) {
         if !c.finished() || c.exit_code != Some(0) {
             continue;
         }
-        let words: Vec<&str> = c.cmd.split_whitespace().collect();
-        let sudo = words.first() == Some(&"sudo");
-        let program = words.get(usize::from(sudo)).copied().unwrap_or("");
+        let sudo = c.cmd.split_whitespace().next() == Some("sudo");
+        let program = first_program(&c.cmd);
         let redirects = c.cmd.contains('>');
-        if program == "cd" || (VIEWERS.contains(&program) && !redirects) {
+        // Every part counts: `cd BSP && rm -r old` must not be dropped as a `cd`.
+        let parts: Vec<&str> = command_parts(&c.cmd).collect();
+        let changes_dir = parts.contains(&"cd");
+        if parts
+            .iter()
+            .all(|p| *p == "cd" || (VIEWERS.contains(p) && !redirects))
+        {
             continue;
         }
         let editor = EDITORS.contains(&program);
@@ -350,6 +452,10 @@ fn reproduce(md: &mut String, session: &Session, commands: &[&Command]) {
                 ));
             }
             _ => script.push(c.cmd.trim_end().to_string()),
+        }
+        // The line moved the shell itself, so the next command needs its own `cd`.
+        if changes_dir {
+            cwd = None;
         }
     }
     if script.is_empty() {
@@ -393,6 +499,40 @@ fn open_questions(md: &mut String, session: &Session, commands: &[&Command]) {
 }
 
 // ---- small helpers -------------------------------------------------------
+
+/// The program a command line starts with, past a leading `sudo`.
+fn first_program(cmd: &str) -> &str {
+    let mut words = cmd.split_whitespace();
+    match words.next() {
+        Some("sudo") => words.next().unwrap_or(""),
+        Some(word) => word,
+        None => "",
+    }
+}
+
+/// The program of each part of `a && b; c | d`, in order, empty parts left
+/// out. Quotes aren't understood, so `echo "a; rm b"` gives `echo`, `rm`:
+/// for the report that errs on the side of mentioning a command.
+fn command_parts(cmd: &str) -> impl Iterator<Item = &str> {
+    cmd.split(['\n', ';', '&', '|'])
+        .map(first_program)
+        .filter(|p| !p.is_empty())
+}
+
+/// What each [`FILE_WRITERS`] program in the line does, once each, in order,
+/// so `cd x && rm y` counts.
+fn file_actions(c: &Command) -> Vec<&'static str> {
+    let mut actions = Vec::new();
+    for program in command_parts(&c.cmd) {
+        let found = FILE_WRITERS.iter().find(|(p, _)| *p == program);
+        if let Some((_, action)) = found {
+            if !actions.contains(action) {
+                actions.push(*action);
+            }
+        }
+    }
+    actions
+}
 
 fn fmt(dt: time::OffsetDateTime, format: &[BorrowedFormatItem<'_>]) -> String {
     // Formatting a valid date with a fixed description can't fail.
@@ -656,6 +796,70 @@ mod tests {
     fn full_report() {
         let offset = UtcOffset::from_hms(2, 0, 0).unwrap();
         insta::assert_snapshot!(render(&sample(), offset));
+    }
+
+    /// Shaped like a real session (2026-10-21): failures retried with the same
+    /// program, files removed, moved and copied with tracking off.
+    #[test]
+    fn retries_and_untracked_file_commands() {
+        let dir = "/home/user/SEMP/Practica2";
+        let failed = |mut c: Command, code: i32, out: &[u8]| {
+            c.exit_code = Some(code);
+            c.output = clean::clean(out);
+            c
+        };
+        let commands = vec![
+            failed(
+                command(1, "git pull", "/home/user/SEMP", 0, Some(1)),
+                128,
+                b"fatal: not a git repository\r\n",
+            ),
+            failed(
+                command(2, "cp -r ~/lib/BSP/ ./Drivers/BSP/", dir, 10, Some(10)),
+                1,
+                b"cp: cannot create directory './Drivers/BSP/': No such file or directory\r\n",
+            ),
+            command(3, "cp -r ~/lib/* .", dir, 20, Some(21)),
+            command(4, "ls", dir, 22, Some(22)),
+            command(
+                5,
+                "cd BSP && rm -r Adafruit_Shield/ STM324*",
+                dir,
+                30,
+                Some(30),
+            ),
+            failed(
+                command(6, "mkdir /Spare", dir, 40, Some(40)),
+                1,
+                b"mkdir: cannot create directory '/Spare': Permission denied\r\n",
+            ),
+            command(7, "mkdir Spare", dir, 41, Some(41)),
+            command(8, "sudo mv Drivers/CMSIS/DSP Spare/.", dir, 50, Some(50)),
+        ];
+        let session = Session {
+            id: "20261021-234848-prueba-practica-semp".into(),
+            dir: PathBuf::from("/data/sessions/20261021-234848-prueba-practica-semp"),
+            meta: meta(false),
+            entries: commands.into_iter().map(Entry::Command).collect(),
+            warnings: Vec::new(),
+        };
+        insta::assert_snapshot!(render(&session, UtcOffset::UTC));
+    }
+
+    #[test]
+    fn programs_and_file_actions() {
+        assert_eq!(first_program("sudo dnf install x"), "dnf");
+        assert_eq!(first_program("  ls -l"), "ls");
+        assert_eq!(first_program("sudo"), "");
+        assert_eq!(first_program(""), "");
+        let actions = |cmd: &str| file_actions(&command(1, cmd, "/", 0, Some(0)));
+        assert_eq!(
+            actions("cd x && rm -r y; mv a b | cp c d"),
+            ["removed", "moved", "copied"]
+        );
+        assert_eq!(actions("rm a; rm b"), ["removed"]);
+        assert_eq!(actions("make 2>&1 | tee log"), Vec::<&str>::new());
+        assert_eq!(actions("sudo dnf install vim"), Vec::<&str>::new());
     }
 
     #[test]

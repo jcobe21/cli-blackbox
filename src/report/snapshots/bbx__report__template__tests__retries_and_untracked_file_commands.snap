@@ -1,0 +1,138 @@
+---
+source: src/report/template.rs
+assertion_line: 846
+expression: "render(&session, UtcOffset::UTC)"
+---
+# Checkout API test fails
+
+- **When:** 2026-10-21 13:48:40 → 14:01:14 (UTC+00:00), 12m 34s
+- **Where:** user@lab-pc · /bin/bash · started in `/home/user/fpga`
+- **Session:** `20261021-234848-prueba-practica-semp` · file tracking off
+
+> **Not redacted.** This report shows everything that was on screen, including any password or token that was printed. Check it before sharing.
+
+## Summary
+
+- 8 commands: 5 ok, 3 failed.
+- File tracking was off: 4 commands removed, moved or copied files with no record of what changed (see "Files touched").
+
+## Timeline
+
+| # | Time | Took | Result | Command |
+|--:|---|--:|---|---|
+| 1 | 13:48:40 | 1.0s | exit 128 | `git pull` |
+| 2 | 13:48:50 | 0.0s | exit 1 | `cp -r ~/lib/BSP/ ./Drivers/BSP/` |
+| 3 | 13:49:00 | 1.0s | ok | `cp -r ~/lib/* .` |
+| 4 | 13:49:02 | 0.0s | ok | `ls` |
+| 5 | 13:49:10 | 0.0s | ok | `cd BSP && rm -r Adafruit_Shield/ STM324*` |
+| 6 | 13:49:20 | 0.0s | exit 1 | `mkdir /Spare` |
+| 7 | 13:49:21 | 0.0s | ok | `mkdir Spare` |
+| 8 | 13:49:30 | 0.0s | ok | `sudo mv Drivers/CMSIS/DSP Spare/.` |
+
+## Commands
+
+### 1. `git pull`
+
+13:48:40 · 1.0s · exit 128 · in `/home/user/SEMP`
+
+```text
+fatal: not a git repository
+```
+
+### 2. `cp -r ~/lib/BSP/ ./Drivers/BSP/`
+
+13:48:50 · 0.0s · exit 1 · in `/home/user/SEMP/Practica2`
+
+```text
+cp: cannot create directory './Drivers/BSP/': No such file or directory
+```
+
+### 3. `cp -r ~/lib/* .`
+
+13:49:00 · 1.0s · ok
+
+No output.
+
+### 4. `ls`
+
+13:49:02 · 0.0s · ok
+
+No output.
+
+### 5. `cd BSP && rm -r Adafruit_Shield/ STM324*`
+
+13:49:10 · 0.0s · ok
+
+No output.
+
+### 6. `mkdir /Spare`
+
+13:49:20 · 0.0s · exit 1
+
+```text
+mkdir: cannot create directory '/Spare': Permission denied
+```
+
+### 7. `mkdir Spare`
+
+13:49:21 · 0.0s · ok
+
+No output.
+
+### 8. `sudo mv Drivers/CMSIS/DSP Spare/.`
+
+13:49:30 · 0.0s · ok
+
+No output.
+
+## What failed
+
+- **#1** `git pull`: exit 128. `git` was not run again.
+
+  ```text
+  fatal: not a git repository
+  ```
+
+- **#2** `cp -r ~/lib/BSP/ ./Drivers/BSP/`: exit 1. Tried again in **#3** (`cp -r ~/lib/* .`): it worked.
+
+  ```text
+  cp: cannot create directory './Drivers/BSP/': No such file or directory
+  ```
+
+- **#6** `mkdir /Spare`: exit 1. Tried again in **#7** (`mkdir Spare`): it worked.
+
+  ```text
+  mkdir: cannot create directory '/Spare': Permission denied
+  ```
+
+## Files touched
+
+File tracking was off, so what these commands did to files isn't recorded. `cp` and `mv` replace files of the same name without asking. `bbx start --track-files` records the changes.
+
+| # | Did | Result | Command |
+|--:|---|---|---|
+| 2 | copied | exit 1 | `cp -r ~/lib/BSP/ ./Drivers/BSP/` |
+| 3 | copied | ok | `cp -r ~/lib/* .` |
+| 5 | removed | ok | `cd BSP && rm -r Adafruit_Shield/ STM324*` |
+| 8 | moved | ok | `sudo mv Drivers/CMSIS/DSP Spare/.` |
+
+## How to reproduce
+
+The commands that succeeded, in order. Failed attempts and commands that only look at things (`ls`, `cat`, …) are left out.
+
+```bash
+cd /home/user/SEMP/Practica2
+cp -r ~/lib/* .
+cd BSP && rm -r Adafruit_Shield/ STM324*
+cd /home/user/SEMP/Practica2
+mkdir Spare
+sudo mv Drivers/CMSIS/DSP Spare/.
+```
+
+## Open questions
+
+None that the recorder could detect.
+
+---
+
+*Written by bbx 0.1.0 from the recorded session, without an LLM. Full output: `output.raw` in the session folder.*

@@ -1,5 +1,6 @@
 ---
 source: src/report/template.rs
+assertion_line: 798
 expression: "render(&sample(), offset)"
 ---
 # Checkout API test fails
@@ -106,7 +107,7 @@ No output.
 
 ## What failed
 
-- **#2** `make sim`: exit 2
+- **#2** `make sim`: exit 2. Tried again in **#4** (`make sim | tee sim.log`): it worked.
 
   ```text
   [ 58%] compiling unit_58.vhd
@@ -116,13 +117,12 @@ No output.
   make: *** [sim] Error 2
   ```
 
-- **#6** `ping fpga-board`: Ctrl-C (130)
+- **#6** `ping fpga-board`: Ctrl-C (130). `ping` was not run again.
 
   ```text
   64 bytes: seq=1
   ^C
   ```
-
 
 ## Files changed
 
