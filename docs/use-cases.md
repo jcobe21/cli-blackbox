@@ -23,7 +23,9 @@ guess the missing package, install, and repeat.
 
 - M1: record `sudo` commands and their exit codes like any other command (failed
   attempts matter: they show what *didn't* work).
-- M3 (proposed): a deterministic **"System changes"** section in the report that
+- M3 (done 2026-10-21, ADR 004): a **"Files changed"** section from
+  `--track-files`, and **"How to reproduce"**, the successful commands in order.
+- Still proposed: a deterministic **"System changes"** section in the report that
   picks out commands that change the machine: package managers (`dnf`, `apt`,
   `pip`, `cargo install`, `npm -g`, …), `make install`, `systemctl enable`, and
   writes under `/etc`. Successful ones become a ready-to-run checklist.

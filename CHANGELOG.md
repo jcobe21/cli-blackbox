@@ -20,11 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clean shutdown on SIGTERM and SIGHUP; terminal settings restored on every exit
   path, including panics.
 - `BBX_SESSION_ID` inside a recording; nested recordings are refused.
-- Documentation: event schema, session layout, ADR 001, ADR 002 and ADR 003,
+- Documentation: event schema, session layout, ADR 001 to ADR 004,
   features, testing guide, development log, use cases.
 - `scripts/check.sh` and `scripts/measure-latency.py`.
-- Command-line skeleton: `note`, `attach`, `show` and `report` are accepted but
-  not implemented yet.
+- Command-line skeleton: `note`, `attach`, `show` and `report --llm` are
+  accepted but not implemented yet.
 - `bbx start --track-files`: notes which files named in a command it created,
   modified or deleted (size, lines added/removed) and saves the change as a
   replayable diff in `diffs/<seq>.diff`. Sensitive, binary and large files are
@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recorded and exactly which files `--track-files` never reads; commands not
   implemented yet are marked in the list.
 - `scripts/measure-latency.py` also measures `--track-files`.
+- `bbx report <id>` writes `report.md`, a readable account of a session made
+  without an LLM: summary, timeline, each command with cleaned and trimmed output,
+  what failed, files changed, how to reproduce, open questions (ADR 004).
 
 ### Fixed
 

@@ -11,14 +11,14 @@ scripts/measure-latency.py   # overhead per command vs plain bash (after --relea
 ```
 
 A change is done only when `scripts/check.sh` passes. Snapshot files live in
-`src/snapshots/`; after an intended change, review the new `.snap.new` files
+`src/snapshots/` and `src/report/snapshots/`; after an intended change, review the new `.snap.new` files
 (or run with `INSTA_UPDATE=always` and review the diff) before committing.
 
 ## Strategy
 
 | Layer | Where | How |
 |---|---|---|
-| Pure logic (marker scanner, command tracker, store, list rendering) | unit tests in `src/` | Fed byte by byte; event logs compared against **snapshots** with a fake clock, so they are exact. |
+| Pure logic (marker scanner, command tracker, store, list rendering, report) | unit tests in `src/` | Fed byte by byte; event logs compared against **snapshots** with a fake clock, so they are exact. |
 | Command-line surface | `tests/cli.rs` | `assert_cmd`: help, version, refusals, `bbx list`. |
 | Real recording | `tests/record.rs` | Runs the real `bbx start` in a pseudo-terminal and "types" into it like a user. Each test has its own temporary `HOME` and data dir, so the developer's `~/.bashrc` and sessions are never used. |
 | Edge cases and feel | exploratory scripts, by hand | See below. Findings become automated tests. |
@@ -30,9 +30,9 @@ Two rules that keep the end-to-end tests reliable:
   discards keys typed after Ctrl-C until the next prompt (standard behaviour,
   not specific to `bbx`).
 
-## Inventory (75 tests, 2026-10-21)
+## Inventory (104 tests, 2026-10-21)
 
-**Unit (50)**
+**Unit (76)**
 - `store` (11): microsecond UTC timestamps, event log matches the schema example
   (snapshot), never overwrites, round trip, tolerates unknown types and a cut-off
   last line, rejects corruption in the middle, atomic `meta.json`, safe slugs,
@@ -54,13 +54,30 @@ Two rules that keep the end-to-end tests reliable:
 - `cli` (4): definition valid, `--llm`, `--track-files`, **help texts** (5
   snapshots: `-h`, `--help`, `start -h`, `start --help`, `list --help`).
 - `view` (3): includes "the closing `exit` isn't counted".
+- `report::clean` (14): colours, titles and `OSC 3008` dropped; `\r` progress;
+  dnf-style cursor-up + erase-below redraws; erase line, backspace, tabs, column
+  moves, delete/insert/erase characters; `clear` comes out empty; `nano`'s real
+  start/end sequence (full-screen, left out) and text around a full-screen
+  program kept; terminal-setting sequences and DCS strings; blank-line trimming;
+  invalid UTF-8; broken sequences don't swallow text.
+- `report::compact` (9): short output whole; similar runs (`ping`, padded
+  `[  9%]`/`[ 10%]`); blank runs; head + problem lines with context + tail with
+  exact skip counts; longer tail for failures; only the first 15 problem lines;
+  collapsed runs counted in skips; problem words ignore case.
+- `report::template` (3): **full report snapshot** (every section: failure,
+  note, attachment, full-screen editor with diff, Ctrl-C, never finished,
+  warning, reproduce script with `patch`), empty session without tracking
+  (snapshot), Markdown/shell escaping (backticks, `|`, quotes, long and
+  multi-line commands).
 
-**CLI (9):** help (including "the help guides the user": quick start, `--track-files`,
+**CLI (11):** help (including "the help guides the user": quick start, `--track-files`,
 "Never read", `bbx help start`), version, missing subcommand, stubs, invalid LLM
-provider, refusal without a terminal (creates nothing), empty list, damaged
-session listed.
+provider, `report --llm` not implemented yet, `report` of an unknown session
+points to `bbx list`, refusal without a terminal (creates nothing), empty list,
+damaged session listed.
 
-**End-to-end recording (16):** commands + exit codes + output; hidden-from-history
+**End-to-end recording (17):** `bbx report` on a real recording (colour codes
+gone, failure listed, closing `exit` left out); commands + exit codes + output; hidden-from-history
 commands; nested `bbx start` refused; Ctrl-C (130) then continue; user's
 `PROMPT_COMMAND` string + `DEBUG`/`EXIT` traps + `$?` preserved; array
 `PROMPT_COMMAND`; `bbx list` after a recording; SIGTERM ends cleanly with the
@@ -125,13 +142,17 @@ Still to be done by a person, in a real terminal window:
 
 - [x] `bbx start "manual test"` shows your usual prompt and colors (2026-10-20)
 - [ ] Tab completion, arrow keys, Ctrl-R history search behave as usual
-- [ ] `vim` (or `vi`) and `less` open, scroll and quit normally (`nano` ✓ 2026-10-20)
+  (arrow keys ✓ 2026-10-21; Tab and Ctrl-R still to check)
+- [ ] `vim` (or `vi`) and `less` open, scroll and quit normally (`nano` ✓ 2026-10-20;
+  `vi` and `less` open and quit ✓ 2026-10-21; scrolling not confirmed)
 - [ ] Resize the window while in `less`: it redraws correctly
-- [ ] Ctrl-C stops `sleep 100`; the shell continues
+- [x] Ctrl-C stops a running command; the shell continues (2026-10-21, on two
+  `ssh` attempts; `sleep 100` itself not tried)
 - [x] `exit`, then `bbx list` shows the session with the right number of commands
   (2026-10-20, after the count fix `dc313a2`)
-- [ ] `bbx start --track-files "files"`, edit a file with `nano`, `exit`: the
+- [x] `bbx start --track-files "files"`, edit a file with `nano`, `exit`: the
   session folder has `diffs/` with your change, and `meta.json` says `track_files`
+  (2026-10-21: a VHDL testbench, +2 −4, diff correct)
 - [ ] Over SSH: start a session, close the connection, log back in, `bbx list` shows it
 
 ### Manual run, 2026-10-20
@@ -144,9 +165,32 @@ bars make output large, Fedora's `OSC 3008` sequences put `machineid`/`bootid`
 in `output.raw` (for M4). Details in the
 [development log](development-log.md).
 
+### Manual runs, 2026-10-21
+
+Three sessions in GNOME Terminal, release musl binary.
+
+- **Strange input, on purpose:** unknown commands (`jjj`, `bug bug`, `pp` with
+  Fedora's "Install package?" question) recorded with 127; `!!` recorded as what
+  bash ran after expanding it; an `if` line left open at bash's `>` prompt and
+  cancelled with Ctrl-C recorded as one line with 130 (it never ran: known
+  limitation, see features.md); Ctrl-C at the prompt several times, then `exit`
+  (which correctly reuses the last status, 130).
+- **First `jjj` hung for 7 s:** not bbx. Fedora's command-not-found handler asks
+  PackageKit, which was idle and took 11 s to start (journal: 15:45:15 → 15:45:26).
+  Later lookups took 0.27 s.
+- **Editors:** `nano`, `vi`, `less` opened and quit normally; with
+  `--track-files` a `nano` edit was saved as a correct diff.
+- **Ctrl-C** on two `ssh` connection attempts: stopped, shell continued.
+- The SSH-drop test needs a real SSH login (`sshd` is off on this laptop);
+  postponed by the owner.
+
+`bbx report` was then run on copies of all four sessions recorded so far (0.04 s
+for the 4.4 MB `dnf` session; the report keeps its one `Curl error (35)` line).
+
 ## Not tested yet
 
 - File tracking on a slow or stuck filesystem (the 1 s switch-off has no test).
+- The report on output over 8 MiB (only its start and end are read).
 - File tracking with `nano` and `vim` by a person (scripted `vi` only).
 - A disk filling up during a recording (the code warns at the end; no test).
 - Prompt frameworks that rewrite `PROMPT_COMMAND` (bash-preexec, starship).

@@ -1,6 +1,6 @@
 # Features: what works today
 
-> Last verified: **2026-10-21** (milestone M1 + file tracking), on Fedora 44,
+> Last verified: **2026-10-21** (milestone M1, file tracking, M3 report), on Fedora 44,
 > bash 5.3.9, Rust 1.99.1. How each item was checked is in [testing.md](testing.md).
 
 Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) only ·
@@ -15,7 +15,8 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | `-h` / `--help` | ✅ | `-h` is a summary; `--help` adds a quick start, where sessions are kept and the environment variables. `bbx <command> --help` (or `bbx help <command>`) explains each command; `bbx start --help` lists exactly which files are never read. Unimplemented commands are marked as such. |
 | `bbx list` | ✅ | One row per session: id, start time, duration, number of commands (the closing `exit` isn't counted), title. |
 | `bbx note`, `bbx attach`, `bbx show` | ⏳ M2 | Print "not implemented yet". |
-| `bbx report` | ⏳ M3 (no LLM), M5 (LLM) | Prints "not implemented yet". |
+| `bbx report <id>` | ✅ | Writes `report.md` in the session folder: a readable account, made on this machine without an LLM (see below). |
+| `bbx report --llm …` | ⏳ M5 | Prints "not implemented yet". |
 
 ## Recording (`bbx start`)
 
@@ -90,6 +91,23 @@ Off unless asked for. Design and reasons: [ADR 003](decisions/003-file-change-tr
 | Cost: +0.14 ms per command, ≈ +0.6 ms when a file is involved | 🔎 |
 | Without the flag: no pipe, no waiting, no file is looked at | ✅ |
 
+## Report (`bbx report <id>`)
+
+Made without an LLM, the same every time. Design and reasons:
+[ADR 004](decisions/004-deterministic-report.md).
+
+| Feature | Status |
+|---|---|
+| Sections: summary, timeline, each command with its output, what failed, files changed (with `--track-files`), how to reproduce, open questions | ✅ (snapshot) |
+| Output cleaned: colours, window titles and Fedora's `OSC 3008` removed; progress bars (`\r` and cursor-up redraws) reduced to their final state | ✅ |
+| Full-screen programs (`nano`, `vi`, `less`): noted, their screen drawing left out | ✅ |
+| Long output trimmed: first 5 lines, lines that look like problems (`error`, `warning`, `denied`, …) with 1 line around them, last 20 (50 if the command failed) | ✅ |
+| Runs of similar lines (`ping`, build progress) collapsed to first and last | ✅ |
+| "How to reproduce": successful commands in order with `cd`; viewers (`ls`, `cat`…) and failed attempts left out; editor changes replayed with `patch` | ✅ (snapshot) |
+| The `exit` that closed the session is left out | ✅ |
+| Real sessions: 4.4 MB `dnf upgrade` → 157-line report in 0.04 s, keeping its one download error | 🔎 |
+| Output over 8 MiB: only its first 1 MiB and last 7 MiB are read, so memory stays bounded | not tested yet |
+
 ## Listing (`bbx list`)
 
 | Feature | Status |
@@ -128,7 +146,16 @@ Off unless asked for. Design and reasons: [ADR 003](decisions/003-file-change-tr
 - **Diffs contain file content** (the changed lines and 3 lines of context). That
   is the point of `--track-files`; redaction (M4) will cover them before any
   report leaves the machine.
-- **Progress bars make output large:** a 12-minute `dnf upgrade` stored 4.4 MB.
-  No per-command cap yet (open question).
+- **Progress bars make output large:** a 12-minute `dnf upgrade` stored 4.4 MB
+  in `output.raw`. The report trims it (ADR 004); `output.raw` itself has no cap
+  yet (open question).
+- **The report is not redacted** (M4): it shows whatever was on screen.
+- **The report's cleaner is not a full terminal:** no line wrapping, wide
+  characters count as one column, and absolute cursor moves outside full-screen
+  programs are approximate.
+- **A line cancelled with Ctrl-C while still being typed** (e.g. at bash's `>`
+  continuation prompt) is recorded as a command stopped with Ctrl-C (130), though
+  it never ran. From inside bash it looks the same as `( sleep 100 )` stopped with
+  Ctrl-C (found 2026-10-21).
 - **Partly tested by a person:** the first manual run (2026-10-20) passed; the
   rest of the manual checklist in [testing.md](testing.md) closes M1.
