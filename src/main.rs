@@ -35,10 +35,18 @@ fn main() -> anyhow::Result<()> {
             }
             let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
             let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
-            let session = sessions
-                .into_iter()
-                .find(|s| s.id == id)
-                .with_context(|| format!("no session `{id}`; `bbx list` shows the ids"))?;
+            // Ids start with a date, so `last` can't be one.
+            let session = if id == "last" {
+                sessions
+                    .into_iter()
+                    .last()
+                    .context("no sessions yet; `bbx start \"<title>\"` records one")?
+            } else {
+                sessions
+                    .into_iter()
+                    .find(|s| s.id == id)
+                    .with_context(|| format!("no session `{id}`; `bbx list` shows the ids"))?
+            };
             let path = report::write(&session, local)?;
             eprintln!("bbx: report written to {}", path.display());
             return Ok(());

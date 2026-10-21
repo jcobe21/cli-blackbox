@@ -82,6 +82,17 @@ fn report_for_an_unknown_session_says_where_to_look() {
 }
 
 #[test]
+fn report_last_without_sessions_says_how_to_record_one() {
+    let data = tempfile::tempdir().unwrap();
+    bbx()
+        .args(["report", "last"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("bbx start"));
+}
+
+#[test]
 fn unknown_llm_provider_is_rejected() {
     bbx()
         .args(["report", "x", "--llm", "openai"])

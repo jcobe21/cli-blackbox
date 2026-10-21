@@ -23,6 +23,7 @@ Quick start:
   bbx start --track-files \"fix\"   ...and save the changes made to files
   bbx list                        see your recorded sessions
   bbx report <id>                 write report.md, a readable account
+  bbx report last                 ...of the most recent session
 
 Sessions are kept in ~/.local/share/cli-blackbox/sessions/<id>/:
   meta.json      title, host, user, start and end time
@@ -97,8 +98,11 @@ Write a readable Markdown report of a session.
 
 The report is saved as report.md in the session folder (replacing an older
 one) and has: a summary, a timeline, every command with its output, what
-failed, the files changed (with --track-files), the commands to reproduce
-the work, and open questions.
+failed and whether it was tried again, the files changed (with
+--track-files) or the commands that removed, moved or copied files
+(without it), the commands to reproduce the work, and open questions.
+
+`bbx report last` reports on the most recent session.
 
 Output is cleaned up: colours and progress-bar redraws are removed, and
 full-screen programs (nano, vi, less) are noted instead of shown. Long
@@ -155,7 +159,7 @@ pub enum Command {
     /// Write a readable Markdown report of a session.
     #[command(long_about = REPORT_LONG_ABOUT)]
     Report {
-        /// Session id (as printed by `bbx list`).
+        /// Session id (as printed by `bbx list`), or `last` for the most recent.
         id: String,
         /// Also have an LLM write up the report [not implemented yet].
         #[arg(long, value_enum)]

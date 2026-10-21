@@ -1,5 +1,6 @@
 ---
 source: src/cli.rs
+assertion_line: 211
 expression: "help(&[\"bbx\", \"--help\"])"
 ---
 A flight recorder for technical terminal sessions.
@@ -31,6 +32,7 @@ Quick start:
   bbx start --track-files "fix"   ...and save the changes made to files
   bbx list                        see your recorded sessions
   bbx report <id>                 write report.md, a readable account
+  bbx report last                 ...of the most recent session
 
 Sessions are kept in ~/.local/share/cli-blackbox/sessions/<id>/:
   meta.json      title, host, user, start and end time
