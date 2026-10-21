@@ -120,10 +120,25 @@ fn collapse_similar(lines: &[String]) -> Vec<Piece> {
 
 /// The line with every run of digits replaced by `#` and every run of
 /// spaces by one, so `64 bytes … seq=1` and `64 bytes … seq=2` count as
-/// similar, and so do `[  9%]` and `[ 10%]`. Empty for a blank line.
+/// similar, and so do `[  9%]` and `[ 10%]`. Text in quotes counts as the
+/// same too, so git's `Submodule path 'a': checked out '1f64…'` lines
+/// collapse; but not in problem lines, where the quoted name is often the
+/// point (`cannot stat 'a'`). Empty for a blank line.
 fn similarity_key(line: &str) -> String {
+    let same_quotes = !is_problem(line);
     let mut key = String::with_capacity(line.len());
-    for c in line.trim().chars() {
+    let mut rest = line.trim();
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        if same_quotes && matches!(c, '\'' | '"') {
+            if let Some(end) = rest.find(c) {
+                key.push(c);
+                key.push('…');
+                key.push(c);
+                rest = &rest[end + 1..];
+                continue;
+            }
+        }
         let c = match c {
             '0'..='9' => '#',
             c if c.is_whitespace() => ' ',
@@ -201,6 +216,27 @@ mod tests {
             compact(&out, false),
             ["[  1%] unit_1", "[… 10 similar lines …]", "[ 12%] unit_12"]
         );
+    }
+
+    #[test]
+    fn lines_that_differ_only_in_quotes_are_similar() {
+        let out: Vec<String> = ["BSP/A", "BSP/B-Discovery", "CMSIS", "HAL_Driver", "FatFs"]
+            .iter()
+            .map(|p| format!("Submodule path 'Drivers/{p}': checked out '6d0dc370bf{p}'"))
+            .collect();
+        assert_eq!(
+            compact(&out, false),
+            [out[0].as_str(), "[… 3 similar lines …]", out[4].as_str()]
+        );
+    }
+
+    #[test]
+    fn problem_lines_keep_their_quoted_names() {
+        let out: Vec<String> = ["a", "b", "c", "d"]
+            .iter()
+            .map(|f| format!("cp: cannot stat '{f}': No such file or directory"))
+            .collect();
+        assert_eq!(compact(&out, false), out);
     }
 
     #[test]
