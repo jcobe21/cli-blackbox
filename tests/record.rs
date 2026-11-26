@@ -942,3 +942,33 @@ fn a_socket_left_by_kill_9_does_not_break_the_next_session() {
     assert_eq!(notes, ["second session works"]);
     assert!(s.sockets().is_empty(), "{:?}", s.sockets());
 }
+
+#[test]
+fn without_its_socket_a_session_still_records_and_refuses_outside_writes() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    // Others can enter it, so the recorder won't put its socket there.
+    fs::create_dir(tmp.path().join("bbx")).unwrap();
+    fs::set_permissions(tmp.path().join("bbx"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut s = Recorded::launch_in(tmp, &["start", "e2e no socket"], &bbx_on_path(), &[]);
+    let note = run(&mut s, "bbx note hello");
+    assert_eq!(note["exit_code"], 1);
+    let said = s.output_of(&note);
+    assert!(said.contains("couldn't open its socket"), "{said}");
+    assert!(s.screen().contains("won't work in this session"));
+
+    // The recorder's lock on events.jsonl stands in for the socket check.
+    s.outside()
+        .args(["note", "--session", "last", "too early"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("still being recorded"));
+    s.type_line("exit");
+    s.wait_for_exit();
+    assert!(of_type(&s.events(), "note").is_empty());
+    s.outside()
+        .args(["note", "--session", "last", "now it works"])
+        .assert()
+        .success();
+    assert_eq!(of_type(&s.events(), "note").len(), 1);
+}
