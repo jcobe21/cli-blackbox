@@ -2,51 +2,94 @@ mod cli;
 mod files;
 mod parser;
 mod recorder;
+mod remove;
 mod report;
 mod store;
 mod view;
 
-use anyhow::{bail, Context};
-use clap::Parser;
+use std::io::IsTerminal;
+
+use anyhow::{bail, Result};
+use clap::{CommandFactory, Parser};
 use time::UtcOffset;
 
-use cli::{Cli, Command};
+use cli::{Cli, ColorChoice, Command};
 
-fn main() -> anyhow::Result<()> {
+/// Colour only on a terminal and when `NO_COLOR` (no-color.org) is unset or
+/// empty, unless the user forced it either way.
+fn use_color(choice: ColorChoice) -> bool {
+    match choice {
+        ColorChoice::Always => true,
+        ColorChoice::Never => false,
+        ColorChoice::Auto => {
+            std::io::stdout().is_terminal()
+                && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        }
+    }
+}
+
+fn main() -> Result<()> {
     let cli = Cli::parse();
     let name = match cli.command {
         Command::Start { title, track_files } => {
             let code = recorder::start(&title, track_files)?;
             std::process::exit(code);
         }
-        Command::List => {
-            // Read while still single-threaded (see `time` docs on soundness).
-            let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+        Command::List { json } => {
             let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
-            view::list(&mut std::io::stdout().lock(), &sessions, local)?;
+            if json {
+                view::list_json(&mut std::io::stdout().lock(), &sessions)?;
+            } else {
+                // Read while still single-threaded (see `time` docs on soundness).
+                let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+                view::list(&mut std::io::stdout().lock(), &sessions, local)?;
+            }
             return Ok(());
         }
         Command::Note { .. } => "note",
         Command::Attach { .. } => "attach",
-        Command::Show { .. } => "show",
+        Command::Show {
+            id,
+            output,
+            failed,
+            cmd,
+            color,
+        } => {
+            let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+            let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
+            let session = store::resolve_session(&sessions, &id)?;
+            // Lenient: a damaged session should still show what it can.
+            let loaded = report::load_with(&session, true)?;
+            let mut out = std::io::stdout().lock();
+            match cmd {
+                Some(n) => view::show_command(&mut out, &loaded, n)?,
+                None => {
+                    let opts = view::ShowOptions {
+                        output,
+                        failed,
+                        color: use_color(color),
+                    };
+                    view::show(&mut out, &loaded, opts, local)?;
+                }
+            }
+            return Ok(());
+        }
+        Command::Rm { ids, yes } => {
+            remove::remove(&store::sessions_dir(&store::data_dir()?), &ids, yes)?;
+            return Ok(());
+        }
+        Command::Completions { shell } => {
+            let mut command = Cli::command();
+            clap_complete::generate(shell, &mut command, "bbx", &mut std::io::stdout());
+            return Ok(());
+        }
         Command::Report { id, llm } => {
             if llm.is_some() {
                 bail!("`--llm` is not implemented yet; `bbx report {id}` writes the report without it");
             }
             let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
             let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
-            // Ids start with a date, so `last` can't be one.
-            let session = if id == "last" {
-                sessions
-                    .into_iter()
-                    .last()
-                    .context("no sessions yet; `bbx start \"<title>\"` records one")?
-            } else {
-                sessions
-                    .into_iter()
-                    .find(|s| s.id == id)
-                    .with_context(|| format!("no session `{id}`; `bbx list` shows the ids"))?
-            };
+            let session = store::resolve_session(&sessions, &id)?;
             let path = report::write(&session, local)?;
             eprintln!("bbx: report written to {}", path.display());
             return Ok(());

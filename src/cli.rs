@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use clap_complete::Shell;
 
 const LONG_ABOUT: &str = "\
 A flight recorder for technical terminal sessions.
@@ -22,6 +23,7 @@ Quick start:
   bbx start \"api timeout test\"    record a session; type `exit` to stop
   bbx start --track-files \"fix\"   ...and save the changes made to files
   bbx list                        see your recorded sessions
+  bbx show last                   the timeline of the latest session
   bbx report <id>                 write report.md, a readable account
   bbx report last                 ...of the most recent session
 
@@ -36,7 +38,7 @@ Environment:
   BBX_DATA_DIR     keep sessions in $BBX_DATA_DIR/sessions/ instead
   BBX_SESSION_ID   set inside a recording; bbx refuses to nest recordings
 
-`note`, `attach` and `show` are planned and not implemented yet.";
+`note` and `attach` are planned and not implemented yet.";
 
 const START_LONG_ABOUT: &str = "\
 Start a recorded bash session.
@@ -92,6 +94,62 @@ Columns:
 
 A `?` means part of the session's files is damaged. The session is still
 listed so you can look at what was saved.";
+
+const SESSION_ID_HELP: &str = "\
+Session id as printed by `bbx list`, an unambiguous start of one \
+(e.g. 20261022-14), or `last` for the most recent.";
+
+const SHOW_LONG_ABOUT: &str = "\
+Show the timeline of a session in the terminal.
+
+One line per command: time since the start (+00:12), how long it took,
+its status and the command line. The folder is printed when it changes.
+Notes (\u{1F4DD}) and attachments (\u{1F4CE}) appear in order, and in
+--track-files recordings the files each command changed are listed under it.
+
+Status:
+  \u{2713}      succeeded
+  \u{2717} N    failed with exit status N
+  \u{26A1}      interrupted with Ctrl-C
+  \u{2026}      never finished (still running, or the recording was cut off)
+
+Works on sessions that are still recording or were cut off.
+Colour is used only when writing to a terminal and NO_COLOR is not set.";
+
+const SHOW_AFTER_LONG_HELP: &str = "\
+Examples:
+  bbx show last                 timeline of the latest session
+  bbx show 20261022-14 -o       ...with each command's output
+  bbx show last --failed        only what failed, with its output
+  bbx show last --cmd 3         everything command 3 printed, cleaned up
+  bbx show last --cmd 3 | less";
+
+const RM_LONG_ABOUT: &str = "\
+Delete recorded sessions, including their output, diffs and attachments.
+
+Asks for confirmation on a terminal; use --yes to skip it (needed in
+scripts). This cannot be undone.
+
+A session that is still recording is refused when it is the one you are
+inside (BBX_SESSION_ID). A session without an end record may be recording
+in another terminal or may have been cut off; bbx cannot tell which, so it
+warns before deleting it.";
+
+const RM_AFTER_LONG_HELP: &str = "\
+Examples:
+  bbx rm 20261022-143000-fix-nginx
+  bbx rm 20261022-14 --yes
+  bbx rm last";
+
+const COMPLETIONS_LONG_ABOUT: &str = "\
+Print a shell completion script to standard output.
+
+Install it once, then restart the shell:
+  bash:        bbx completions bash > ~/.local/share/bash-completion/completions/bbx
+  zsh:         bbx completions zsh > ~/.zfunc/_bbx   (with ~/.zfunc in your fpath)
+  fish:        bbx completions fish > ~/.config/fish/completions/bbx.fish
+  elvish:      bbx completions elvish > ~/.config/elvish/lib/bbx.elv
+  powershell:  bbx completions powershell >> $PROFILE";
 
 const REPORT_LONG_ABOUT: &str = "\
 Write a readable Markdown report of a session.
@@ -150,21 +208,63 @@ pub enum Command {
     },
     /// List recorded sessions.
     #[command(long_about = LIST_LONG_ABOUT)]
-    List,
-    /// Show the timeline of a session [not implemented yet].
+    List {
+        /// Print JSON (an array of sessions) instead of a table, for scripts.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the timeline of a session.
+    #[command(long_about = SHOW_LONG_ABOUT, after_long_help = SHOW_AFTER_LONG_HELP)]
     Show {
-        /// Session id (as printed by `bbx list`).
+        #[arg(help = "Session id, unique id prefix or `last`", long_help = SESSION_ID_HELP)]
         id: String,
+        /// Also print each command's output.
+        #[arg(short, long, conflicts_with = "cmd")]
+        output: bool,
+        /// Only failed, interrupted and unfinished commands, with their output.
+        #[arg(long, conflicts_with = "cmd")]
+        failed: bool,
+        /// Print the full cleaned output of command number N and nothing else.
+        #[arg(long, value_name = "N")]
+        cmd: Option<usize>,
+        /// When to use colour.
+        #[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
+        color: ColorChoice,
+    },
+    /// Delete recorded sessions.
+    #[command(long_about = RM_LONG_ABOUT, after_long_help = RM_AFTER_LONG_HELP)]
+    Rm {
+        #[arg(required = true, help = "Session ids, unique id prefixes or `last`", long_help = SESSION_ID_HELP)]
+        ids: Vec<String>,
+        /// Don't ask for confirmation.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Print a shell completion script.
+    #[command(long_about = COMPLETIONS_LONG_ABOUT)]
+    Completions {
+        /// Shell to generate the script for.
+        #[arg(value_enum)]
+        shell: Shell,
     },
     /// Write a readable Markdown report of a session.
     #[command(long_about = REPORT_LONG_ABOUT)]
     Report {
-        /// Session id (as printed by `bbx list`), or `last` for the most recent.
+        #[arg(help = "Session id, unique id prefix or `last`", long_help = SESSION_ID_HELP)]
         id: String,
         /// Also have an LLM write up the report [not implemented yet].
         #[arg(long, value_enum)]
         llm: Option<LlmChoice>,
     },
+}
+
+/// When `bbx show` uses colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ColorChoice {
+    /// Only when writing to a terminal and NO_COLOR is not set.
+    Auto,
+    Always,
+    Never,
 }
 
 /// LLM providers that can enrich a report.
@@ -212,6 +312,12 @@ mod tests {
         insta::assert_snapshot!("start_short_help", help(&["bbx", "start", "-h"]));
         insta::assert_snapshot!("start_long_help", help(&["bbx", "start", "--help"]));
         insta::assert_snapshot!("list_long_help", help(&["bbx", "list", "--help"]));
+        insta::assert_snapshot!("show_long_help", help(&["bbx", "show", "--help"]));
+        insta::assert_snapshot!("rm_long_help", help(&["bbx", "rm", "--help"]));
+        insta::assert_snapshot!(
+            "completions_long_help",
+            help(&["bbx", "completions", "--help"])
+        );
     }
 
     #[test]
