@@ -100,9 +100,38 @@ pub fn write(session: &SessionDir, local: UtcOffset) -> Result<PathBuf> {
 
 /// Reads a session directory into a [`Session`].
 pub fn load(session: &SessionDir) -> Result<Session> {
-    let meta = Meta::read(&session.path)?;
+    load_with(session, false)
+}
+
+/// Like [`load`], but with `lenient` an unreadable `meta.json` is replaced by
+/// a placeholder (and a warning) instead of failing, so `bbx show` can still
+/// display what `events.jsonl` holds of a damaged session.
+pub fn load_with(session: &SessionDir, lenient: bool) -> Result<Session> {
     let read = store::read_events(&session.path.join(store::EVENTS_FILE))?;
     let mut warnings = Vec::new();
+    let meta = match Meta::read(&session.path) {
+        Ok(meta) => meta,
+        Err(err) if lenient => {
+            warnings.push(format!("`meta.json` could not be read ({err:#})."));
+            let first = read
+                .events
+                .first()
+                .map(|e| e.ts)
+                .unwrap_or_else(Timestamp::now);
+            Meta {
+                schema_version: store::SCHEMA_VERSION,
+                title: "(meta.json unreadable)".into(),
+                host: "?".into(),
+                user: "?".into(),
+                shell: "?".into(),
+                cwd: "?".into(),
+                started_at: first,
+                ended_at: None,
+                track_files: false,
+            }
+        }
+        Err(err) => return Err(err),
+    };
     if read.truncated {
         warnings.push(
             "The last line of `events.jsonl` was cut off: the recorder stopped while writing it."

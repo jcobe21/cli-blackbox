@@ -7,6 +7,10 @@ use time::format_description::BorrowedFormatItem;
 use time::macros::format_description;
 use time::UtcOffset;
 
+mod show;
+
+pub use show::{list_json, show, show_command, ShowOptions};
+
 use crate::store::{self, Event, EventKind, Meta, SessionDir};
 
 /// One row of `bbx list`.
@@ -91,6 +95,13 @@ fn row(session: &SessionDir, local: UtcOffset) -> Row {
         commands,
         title,
     }
+}
+
+/// Number of commands in a session on disk; 0 if its log is unreadable.
+pub fn command_count(session: &SessionDir) -> usize {
+    store::read_events(&session.path.join(store::EVENTS_FILE))
+        .map(|read| count_commands(&read.events))
+        .unwrap_or(0)
 }
 
 /// Commands the user ran. The `exit`/`logout` that closed the session is
