@@ -300,7 +300,9 @@ pub fn list_json(out: &mut impl Write, sessions: &[SessionDir]) -> Result<()> {
             };
             serde_json::json!({
                 "id": s.id,
-                "path": s.path,
+                // `json!` unwraps serialisation, and a PathBuf that isn't
+                // UTF-8 (e.g. in BBX_DATA_DIR) fails it: go through a string.
+                "path": s.path.to_string_lossy(),
                 "title": meta.as_ref().map(|m| m.title.clone()),
                 "host": meta.as_ref().map(|m| m.host.clone()),
                 "started_at": ts(meta.as_ref().map(|m| m.started_at)),
@@ -467,6 +469,25 @@ mod tests {
             ..Default::default()
         };
         assert!(render(&sample(true), opts).contains("\x1b[31m"));
+    }
+
+    #[test]
+    fn list_json_survives_a_path_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = std::ffi::OsStr::from_bytes(b"/nonexistent/bad\xff/20261022-140000-x");
+        let sessions = [SessionDir {
+            id: "20261022-140000-x".into(),
+            path: PathBuf::from(dir),
+        }];
+        let mut out = Vec::new();
+        list_json(&mut out, &sessions).unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(json[0]["id"], "20261022-140000-x");
+        assert!(json[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("20261022-140000-x"));
+        assert!(json[0]["title"].is_null());
     }
 
     #[test]
