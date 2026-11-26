@@ -44,9 +44,14 @@ impl Recorded {
     }
 
     fn launch(args: &[&str], bashrc: &str, env: &[(&str, &str)]) -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        Self::launch_in(tempfile::tempdir().unwrap(), args, bashrc, env)
+    }
+
+    /// Like [`Recorded::launch`], in the home, data and runtime dirs of an
+    /// earlier recording.
+    fn launch_in(tmp: TempDir, args: &[&str], bashrc: &str, env: &[(&str, &str)]) -> Self {
         let home = tmp.path().join("home");
-        fs::create_dir(&home).unwrap();
+        fs::create_dir_all(&home).unwrap();
         fs::write(home.join(".bashrc"), bashrc).unwrap();
 
         let pair = native_pty_system()
@@ -66,6 +71,7 @@ impl Recorded {
         cmd.env("HISTFILE", tmp.path().join("history"));
         cmd.env("PS1", "$ ");
         cmd.env_remove("BBX_SESSION_ID");
+        cmd.env_remove("BBX_SESSION_SOCKET");
         cmd.env_remove("PROMPT_COMMAND");
         for (key, value) in env {
             cmd.env(key, value);
@@ -97,9 +103,41 @@ impl Recorded {
         }
     }
 
+    /// The newest session (ids start with the start time).
     fn session_dir(&self) -> Option<PathBuf> {
         let sessions = self.tmp.path().join("data/sessions");
-        fs::read_dir(sessions).ok()?.next()?.ok().map(|e| e.path())
+        fs::read_dir(sessions)
+            .ok()?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .max()
+    }
+
+    fn session_id(&self) -> String {
+        let dir = self.session_dir().unwrap();
+        dir.file_name().unwrap().to_string_lossy().into_owned()
+    }
+
+    /// `bbx` run from another terminal: same data and runtime dirs, not
+    /// inside the recording.
+    fn outside(&self) -> assert_cmd::Command {
+        let mut cmd = assert_cmd::Command::cargo_bin("bbx").unwrap();
+        cmd.current_dir(self.tmp.path().join("home"))
+            .env("BBX_DATA_DIR", self.tmp.path().join("data"))
+            .env("XDG_RUNTIME_DIR", self.tmp.path())
+            .env_remove("BBX_SESSION_ID")
+            .env_remove("BBX_SESSION_SOCKET");
+        cmd
+    }
+
+    /// Recorder sockets in the runtime dir.
+    fn sockets(&self) -> Vec<PathBuf> {
+        let Ok(entries) = fs::read_dir(self.tmp.path().join("bbx")) else {
+            return Vec::new();
+        };
+        entries
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "sock"))
+            .collect()
     }
 
     fn events(&self) -> Vec<Value> {
@@ -666,4 +704,278 @@ fn track_files_cleans_up_its_pipe() {
     s.type_line("exit");
     s.wait_for_exit();
     assert_eq!(ack_pipes(s.tmp.path()), 0);
+}
+
+// ---------------------------------------------------------------------------
+// `bbx note` / `bbx attach` (ADR 005)
+// ---------------------------------------------------------------------------
+
+/// A ~/.bashrc that puts the `bbx` under test on the PATH, so commands in
+/// the session read like a user's (`bbx note ...`).
+fn bbx_on_path() -> String {
+    let exe = PathBuf::from(env!("CARGO_BIN_EXE_bbx"));
+    format!("PATH={}:$PATH\n", exe.parent().unwrap().display())
+}
+
+impl Recorded {
+    /// The temp dir, to run another recording in the same home, data and
+    /// runtime dirs.
+    fn into_tmp(self) -> TempDir {
+        self.tmp
+    }
+}
+
+/// The events of one type, in file order.
+fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    events.iter().filter(|e| e["type"] == kind).collect()
+}
+
+#[test]
+fn notes_and_attachments_are_logged_in_order_with_the_commands() {
+    let mut s = Recorded::start("e2e annotate", &bbx_on_path());
+    let home = fs::canonicalize(s.tmp.path().join("home")).unwrap();
+    fs::write(home.join("scope.png"), b"\x89PNG\r\n\0first").unwrap();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/id_ed25519"), "-----BEGIN-----").unwrap();
+
+    let socket = run(&mut s, "echo $BBX_SESSION_SOCKET");
+    let socket = s.output_of(&socket).trim().to_string();
+    assert_eq!(s.sockets(), [PathBuf::from(&socket)]);
+
+    run(&mut s, "echo before");
+    let note = run(&mut s, "bbx note restarted the db, now tests pass");
+    assert_eq!(note["exit_code"], 0);
+    assert_eq!(s.output_of(&note), "", "a note prints nothing");
+    run(&mut s, "printf 'line one\\nline two\\n' | bbx note -");
+    let first = run(&mut s, "bbx attach scope.png");
+    assert_eq!(s.output_of(&first), "");
+    // Changed after the first attach: the second copy has the new bytes.
+    fs::write(home.join("scope.png"), b"second").unwrap();
+    run(&mut s, "bbx attach ./scope.png");
+    let refused = run(&mut s, "bbx attach .ssh/id_ed25519");
+    assert_eq!(refused["exit_code"], 1);
+    assert!(s.output_of(&refused).contains("--force"), "{refused:#}");
+    let folder = run(&mut s, "bbx attach .ssh");
+    assert!(s.output_of(&folder).contains("is a folder"), "{folder:#}");
+    let empty = run(&mut s, "bbx note ''");
+    assert_eq!(empty["exit_code"], 1);
+    run(&mut s, "echo after");
+    s.type_line("exit");
+    assert_eq!(s.wait_for_exit(), 0);
+
+    let events = s.events();
+    let seqs: Vec<u64> = events.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
+    assert_eq!(seqs, (0..events.len() as u64).collect::<Vec<_>>());
+    // Each annotation sits between the command before it and its own
+    // `bbx ...` command, which finishes after the recorder answered.
+    let order: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e["type"].as_str().unwrap() {
+            "command" => Some(e["cmd"].as_str().unwrap().to_string()),
+            "note" => Some(format!("note: {}", e["text"].as_str().unwrap())),
+            "attachment" => Some(format!("attached {}", e["stored_as"].as_str().unwrap())),
+            "session_end" => Some("end".into()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "echo $BBX_SESSION_SOCKET",
+            "echo before",
+            "note: restarted the db, now tests pass",
+            "bbx note restarted the db, now tests pass",
+            "note: line one\nline two",
+            "printf 'line one\\nline two\\n' | bbx note -",
+            "attached attachments/scope.png",
+            "bbx attach scope.png",
+            "attached attachments/scope-2.png",
+            "bbx attach ./scope.png",
+            "bbx attach .ssh/id_ed25519",
+            "bbx attach .ssh",
+            "bbx note ''",
+            "echo after",
+            "exit",
+            "end",
+        ]
+    );
+
+    let attachments = of_type(&events, "attachment");
+    let original = home.join("scope.png").display().to_string();
+    assert_eq!(attachments[0]["original_path"], original.as_str());
+    assert_eq!(attachments[1]["original_path"], original.as_str());
+    assert_eq!(attachments[0]["size_bytes"], 12);
+    assert_eq!(attachments[1]["size_bytes"], 6);
+    let dir = s.session_dir().unwrap();
+    assert_eq!(
+        fs::read(dir.join("attachments/scope.png")).unwrap(),
+        b"\x89PNG\r\n\0first"
+    );
+    assert_eq!(
+        fs::read(dir.join("attachments/scope-2.png")).unwrap(),
+        b"second"
+    );
+    assert_eq!(fs::read_dir(dir.join("attachments")).unwrap().count(), 2);
+    assert!(s.sockets().is_empty(), "socket left behind");
+    assert!(!PathBuf::from(socket).exists());
+}
+
+#[test]
+fn notes_can_be_added_after_the_session_ends() {
+    let mut s = Recorded::start("e2e afterwards", "");
+    run(&mut s, "echo work");
+    let id = s.session_id();
+
+    // From another terminal while it records: refused, nothing written.
+    s.outside()
+        .args(["note", "--session", "last", "too early"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("still being recorded"));
+    s.type_line("exit");
+    s.wait_for_exit();
+    let before = s.events().len();
+
+    s.outside()
+        .args(["note", "forgot"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("not inside a recorded session"))
+        .stderr(predicates::str::contains("--session last"));
+    s.outside()
+        .args(["note", "--session", "last", "root cause:", "loose cable"])
+        .assert()
+        .success()
+        .stderr(predicates::str::contains(&id));
+    fs::write(s.tmp.path().join("home/log.txt"), "boot ok\n").unwrap();
+    s.outside()
+        .args(["attach", "--session", &id, "log.txt"])
+        .assert()
+        .success()
+        .stderr(predicates::str::contains("attachments/log.txt"));
+    s.outside()
+        .args(["note", "--session", "20000101-000000-nope", "x"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("bbx list"));
+
+    let events = s.events();
+    assert_eq!(events.len(), before + 2, "{events:#?}");
+    let (note, attachment) = (&events[before], &events[before + 1]);
+    assert_eq!(events[before - 1]["type"], "session_end");
+    assert_eq!(note["type"], "note");
+    assert_eq!(note["text"], "root cause: loose cable");
+    assert_eq!(note["seq"], before as u64);
+    assert_eq!(attachment["type"], "attachment");
+    assert_eq!(attachment["seq"], before as u64 + 1);
+    let dir = s.session_dir().unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("attachments/log.txt")).unwrap(),
+        "boot ok\n"
+    );
+
+    // The report takes late events in its stride.
+    s.outside().args(["report", "last"]).assert().success();
+    let report = fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(report.contains("root cause: loose cable"), "{report}");
+    assert!(report.contains("attachments/log.txt"), "{report}");
+    assert!(!report.contains("didn't finish normally"), "{report}");
+}
+
+#[test]
+fn the_socket_is_removed_when_the_recorder_is_stopped() {
+    let mut s = Recorded::start("e2e socket sigterm", "");
+    s.type_line("sleep 60");
+    s.wait_for_event("sleep to start", |e| {
+        e["type"] == "command_start" && e["cmd"] == "sleep 60"
+    });
+    assert_eq!(s.sockets().len(), 1);
+    let pid = s.child.process_id().unwrap().to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    s.wait_for_exit();
+    assert_eq!(s.events().last().unwrap()["type"], "session_end");
+    assert!(s.sockets().is_empty(), "{:?}", s.sockets());
+}
+
+#[test]
+fn a_socket_left_by_kill_9_does_not_break_the_next_session() {
+    let mut s = Recorded::start("e2e stale one", "");
+    run(&mut s, "echo first");
+    let killed_id = s.session_id();
+    let pid = s.child.process_id().unwrap().to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-KILL", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    s.wait_for_exit();
+    let stale = s.sockets();
+    assert_eq!(stale.len(), 1, "kill -9 can't clean up");
+
+    // The killed session has no `session_end`, but nobody listens on its
+    // socket any more, so it counts as finished.
+    s.outside()
+        .args(["note", "--session", &killed_id, "recorder was killed"])
+        .assert()
+        .success();
+    assert_eq!(s.events().last().unwrap()["type"], "note");
+
+    // Old enough to be tidied up by the next recorder.
+    let aged = std::process::Command::new("touch")
+        .args(["-h", "-d", "2 minutes ago"])
+        .arg(&stale[0])
+        .status()
+        .unwrap();
+    assert!(aged.success());
+
+    let tmp = s.into_tmp();
+    let mut s = Recorded::launch_in(tmp, &["start", "e2e stale two"], &bbx_on_path(), &[]);
+    let note = run(&mut s, "bbx note second session works");
+    assert_eq!(note["exit_code"], 0, "{}", s.screen());
+    assert!(!stale[0].exists(), "stale socket not tidied up");
+    assert_eq!(s.sockets().len(), 1);
+    s.type_line("exit");
+    s.wait_for_exit();
+
+    assert_ne!(s.session_id(), killed_id);
+    let notes = of_type(&s.events(), "note")
+        .into_iter()
+        .map(|e| e["text"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(notes, ["second session works"]);
+    assert!(s.sockets().is_empty(), "{:?}", s.sockets());
+}
+
+#[test]
+fn without_its_socket_a_session_still_records_and_refuses_outside_writes() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    // Others can enter it, so the recorder won't put its socket there.
+    fs::create_dir(tmp.path().join("bbx")).unwrap();
+    fs::set_permissions(tmp.path().join("bbx"), fs::Permissions::from_mode(0o755)).unwrap();
+    let mut s = Recorded::launch_in(tmp, &["start", "e2e no socket"], &bbx_on_path(), &[]);
+    let note = run(&mut s, "bbx note hello");
+    assert_eq!(note["exit_code"], 1);
+    let said = s.output_of(&note);
+    assert!(said.contains("couldn't open its socket"), "{said}");
+    assert!(s.screen().contains("won't work in this session"));
+
+    // The recorder's lock on events.jsonl stands in for the socket check.
+    s.outside()
+        .args(["note", "--session", "last", "too early"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("still being recorded"));
+    s.type_line("exit");
+    s.wait_for_exit();
+    assert!(of_type(&s.events(), "note").is_empty());
+    s.outside()
+        .args(["note", "--session", "last", "now it works"])
+        .assert()
+        .success();
+    assert_eq!(of_type(&s.events(), "note").len(), 1);
 }

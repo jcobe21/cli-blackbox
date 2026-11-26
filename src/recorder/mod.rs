@@ -5,7 +5,12 @@
 //! - input: stdin → PTY (keystrokes, untouched);
 //! - reader: PTY → channel (blocking reads);
 //! - signals: SIGWINCH resizes the PTY; SIGTERM/SIGHUP end the shell cleanly;
+//! - ipc: answers `bbx note` / `bbx attach` on a Unix socket (ADR 005);
 //! - main: channel → screen + `output.raw` + events, until the shell exits.
+//!
+//! The reader and ipc threads feed the same channel, so the main loop is
+//! the only writer of `events.jsonl` and notes land in order with the
+//! commands around them.
 
 mod hooks;
 mod terminal;
@@ -15,9 +20,9 @@ use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty};
@@ -25,8 +30,10 @@ use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
 use signal_hook::iterator::Signals;
 use time::OffsetDateTime;
 
+use crate::annotate;
+use crate::ipc::{self, Response};
 use crate::parser::{Marker, MarkerScanner, Piece, Tracker};
-use crate::store::{self, EventKind, EventLog, Meta, Timestamp, SCHEMA_VERSION};
+use crate::store::{self, EventKind, EventLog, Meta, SessionDir, Timestamp, SCHEMA_VERSION};
 
 /// Set inside a recorded shell to the session id. Used to refuse nested
 /// recordings, and available to prompts that want to show "recording".
@@ -38,6 +45,27 @@ const POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// jobs that outlive the shell can keep the PTY open forever, so we don't
 /// wait for end-of-file.
 const DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
+/// How long the socket thread waits for the main loop to write a note.
+/// Shorter than the client's own wait, so the client hears why.
+const ANNOTATION_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often the end-of-session drain checks whether the socket thread is
+/// done.
+const DRAIN_POLL: Duration = Duration::from_millis(20);
+
+/// What the main loop is fed.
+enum Input {
+    /// Bytes from the shell's terminal.
+    Output(Vec<u8>),
+    /// A note or attachment from the socket, ready to be logged.
+    Annotation(Annotation),
+}
+
+/// An event from `bbx note` / `bbx attach` and where to send its `seq`
+/// (or why it couldn't be written).
+struct Annotation {
+    kind: EventKind,
+    reply: Sender<Result<u64, String>>,
+}
 
 /// Records an interactive session titled `title`; with `track_files`, also
 /// the files its commands change (ADR 003). Returns the shell's exit code,
@@ -100,6 +128,18 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
         None
     };
 
+    let (inputs, received) = mpsc::channel();
+    // Recording works without it; only notes and attachments are lost.
+    let mut ipc = match start_ipc(&session, inputs.clone()) {
+        Ok(server) => Some(server),
+        Err(err) => {
+            eprintln!(
+                "bbx: warning: `bbx note` and `bbx attach` won't work in this session: {err:#}"
+            );
+            None
+        }
+    };
+
     let pair = native_pty_system()
         .openpty(terminal::size().unwrap_or_default())
         .context("opening a pseudo-terminal")?;
@@ -109,6 +149,10 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
     cmd.arg("-i");
     cmd.cwd(&cwd);
     cmd.env(SESSION_ENV, &session.id);
+    match &ipc {
+        Some(server) => cmd.env(ipc::SOCKET_ENV, server.path()),
+        None => cmd.env_remove(ipc::SOCKET_ENV),
+    }
     let mut child = pair
         .slave
         .spawn_command(cmd)
@@ -136,7 +180,7 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
         thread::spawn(move || handle_signals(signals, master, killer))
     };
     thread::spawn(move || forward_input(writer));
-    let chunks = spawn_reader(reader);
+    spawn_reader(reader, inputs);
 
     let mut recording = Recording {
         scanner: MarkerScanner::new(&nonce),
@@ -147,8 +191,15 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
         files,
         first_error: None,
     };
-    let status = recording.pump(&chunks, &mut *child)?;
+    let status = recording.pump(&received, &mut *child)?;
     recording.finish();
+    // Stop taking notes before `session_end`, then write the ones already
+    // on their way, so none comes after it.
+    if let Some(server) = &mut ipc {
+        server.stop();
+    }
+    recording.drain_annotations(&received, ipc.as_ref());
+    drop(ipc);
 
     signals_handle.close();
     let _ = signal_thread.join();
@@ -198,12 +249,12 @@ impl Recording {
     /// shell exits; returns its exit status.
     fn pump(
         &mut self,
-        chunks: &Receiver<Vec<u8>>,
+        inputs: &Receiver<Input>,
         child: &mut dyn portable_pty::Child,
     ) -> Result<portable_pty::ExitStatus> {
         loop {
-            match chunks.recv_timeout(POLL_INTERVAL) {
-                Ok(chunk) => self.handle_chunk(&chunk),
+            match inputs.recv_timeout(POLL_INTERVAL) {
+                Ok(input) => self.handle_input(input),
                 Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {
                     if child.try_wait()?.is_some() {
@@ -213,10 +264,49 @@ impl Recording {
             }
         }
         // The shell is gone (or the PTY closed): collect what's left.
-        while let Ok(chunk) = chunks.recv_timeout(DRAIN_TIMEOUT) {
-            self.handle_chunk(&chunk);
+        while let Ok(input) = inputs.recv_timeout(DRAIN_TIMEOUT) {
+            self.handle_input(input);
         }
         child.wait().context("waiting for the shell to exit")
+    }
+
+    fn handle_input(&mut self, input: Input) {
+        match input {
+            Input::Output(chunk) => self.handle_chunk(&chunk),
+            Input::Annotation(annotation) => self.annotate(annotation),
+        }
+    }
+
+    /// Writes a note or attachment event and tells the socket thread how
+    /// it went.
+    fn annotate(&mut self, annotation: Annotation) {
+        let result = self.log.append(annotation.kind);
+        let reply = match &result {
+            Ok(seq) => Ok(*seq),
+            Err(err) => Err(format!("couldn't write to events.jsonl: {err:#}")),
+        };
+        // The client may have given up waiting; the event is written anyway.
+        let _ = annotation.reply.send(reply);
+        self.note_error(result.map(drop));
+    }
+
+    /// Writes the notes that arrived after the shell exited, and waits (at
+    /// most [`ANNOTATION_TIMEOUT`]) for one the stopped `server` is still
+    /// handling, e.g. a file being copied. Late output (from background
+    /// jobs) is dropped, as it was before notes existed.
+    fn drain_annotations(&mut self, inputs: &Receiver<Input>, server: Option<&ipc::Server>) {
+        let deadline = Instant::now() + ANNOTATION_TIMEOUT;
+        while Instant::now() < deadline {
+            // Checked before waiting: a finished server has already sent
+            // everything it will send.
+            let serving = server.is_some_and(|s| !s.is_finished());
+            match inputs.recv_timeout(DRAIN_POLL) {
+                Ok(Input::Annotation(annotation)) => self.annotate(annotation),
+                Ok(Input::Output(_)) => {}
+                Err(RecvTimeoutError::Timeout) if serving => {}
+                Err(_) => break,
+            }
+        }
     }
 
     fn handle_chunk(&mut self, chunk: &[u8]) {
@@ -296,8 +386,7 @@ impl Recording {
 
 /// Reads the PTY on its own thread, so the main loop can notice the shell
 /// exiting even while no output arrives.
-fn spawn_reader(mut reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
-    let (tx, rx) = mpsc::channel();
+fn spawn_reader(mut reader: Box<dyn Read + Send>, tx: Sender<Input>) {
     thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
         loop {
@@ -305,7 +394,7 @@ fn spawn_reader(mut reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
                 // EOF, or EIO once the shell's side of the PTY is closed.
                 Ok(0) => break,
                 Ok(n) => {
-                    if tx.send(buf[..n].to_vec()).is_err() {
+                    if tx.send(Input::Output(buf[..n].to_vec())).is_err() {
                         break;
                     }
                 }
@@ -314,7 +403,56 @@ fn spawn_reader(mut reader: Box<dyn Read + Send>) -> Receiver<Vec<u8>> {
             }
         }
     });
-    rx
+}
+
+/// Opens the socket `bbx note` / `bbx attach` talk to. Requests are checked
+/// and files copied on the socket's thread; only the finished event goes
+/// to the main loop, so it is logged in order with the commands and the
+/// terminal never waits for a file copy.
+fn start_ipc(session: &SessionDir, inputs: Sender<Input>) -> Result<ipc::Server> {
+    let session_dir = session.path.clone();
+    ipc::Server::start(ipc::socket_path(&session.id), move |request| {
+        let (kind, copy) = match annotate::prepare(request, &session_dir) {
+            Ok(prepared) => prepared,
+            Err(err) => {
+                return Response::Error {
+                    message: format!("{err:#}"),
+                }
+            }
+        };
+        let stored_as = match &kind {
+            EventKind::Attachment { stored_as, .. } => Some(stored_as.clone()),
+            _ => None,
+        };
+        // A copy whose event was never written is removed again.
+        let undo = |message: String| {
+            if let Some(copy) = &copy {
+                let _ = std::fs::remove_file(copy);
+            }
+            Response::Error { message }
+        };
+        let (reply, answer) = mpsc::channel();
+        if inputs
+            .send(Input::Annotation(Annotation { kind, reply }))
+            .is_err()
+        {
+            return undo("the session is ending".into());
+        }
+        match answer.recv_timeout(ANNOTATION_TIMEOUT) {
+            Ok(Ok(seq)) => Response::Ok { seq, stored_as },
+            Ok(Err(message)) => undo(message),
+            Err(RecvTimeoutError::Disconnected) => {
+                undo("the session ended before this could be recorded".into())
+            }
+            // Still queued: it may yet be written, so the copy stays.
+            Err(RecvTimeoutError::Timeout) => Response::Error {
+                message: format!(
+                    "the recorder didn't confirm within {} s; check the session later",
+                    ANNOTATION_TIMEOUT.as_secs()
+                ),
+            },
+        }
+    })
 }
 
 /// Copies keystrokes to the shell. Ends when stdin closes, which (through

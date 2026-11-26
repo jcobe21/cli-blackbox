@@ -1,5 +1,7 @@
+mod annotate;
 mod cli;
 mod files;
+mod ipc;
 mod parser;
 mod recorder;
 mod remove;
@@ -48,7 +50,7 @@ fn ignore_closed_pipe(result: Result<()>) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let name = match cli.command {
+    match cli.command {
         Command::Start { title, track_files } => {
             let code = recorder::start(&title, track_files)?;
             std::process::exit(code);
@@ -62,10 +64,15 @@ fn main() -> Result<()> {
                 let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
                 view::list(&mut std::io::stdout().lock(), &sessions, local)
             };
-            return ignore_closed_pipe(printed);
+            ignore_closed_pipe(printed)
         }
-        Command::Note { .. } => "note",
-        Command::Attach { .. } => "attach",
+        Command::Note { text, session } => annotate::note(&text, session.as_deref()),
+        Command::Attach {
+            path,
+            force,
+            max_size,
+            session,
+        } => annotate::attach(&path, force, max_size, session.as_deref()),
         Command::Show {
             id,
             output,
@@ -90,11 +97,11 @@ fn main() -> Result<()> {
                     view::show(&mut out, &loaded, opts, local)
                 }
             };
-            return ignore_closed_pipe(printed);
+            ignore_closed_pipe(printed)
         }
         Command::Rm { ids, yes } => {
             remove::remove(&store::sessions_dir(&store::data_dir()?), &ids, yes)?;
-            return Ok(());
+            Ok(())
         }
         Command::Completions { shell } => {
             let mut command = Cli::command();
@@ -102,7 +109,7 @@ fn main() -> Result<()> {
             // pipe), so render into memory and do the fallible write here.
             let mut script = Vec::new();
             clap_complete::generate(shell, &mut command, "bbx", &mut script);
-            return ignore_closed_pipe(std::io::stdout().write_all(&script).map_err(Into::into));
+            ignore_closed_pipe(std::io::stdout().write_all(&script).map_err(Into::into))
         }
         Command::Report { id, llm } => {
             if llm.is_some() {
@@ -113,8 +120,7 @@ fn main() -> Result<()> {
             let session = store::resolve_session(&sessions, &id)?;
             let path = report::write(&session, local)?;
             eprintln!("bbx: report written to {}", path.display());
-            return Ok(());
+            Ok(())
         }
-    };
-    bail!("`bbx {name}` is not implemented yet")
+    }
 }

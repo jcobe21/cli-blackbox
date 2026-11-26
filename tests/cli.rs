@@ -29,9 +29,11 @@ fn help_lists_all_subcommands() {
 
 #[test]
 fn help_guides_the_user() {
-    bbx().arg("-h").assert().success().stdout(
-        predicate::str::contains("bbx --help").and(predicate::str::contains("not implemented yet")),
-    );
+    bbx()
+        .arg("-h")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("bbx --help"));
     bbx()
         .arg("--help")
         .assert()
@@ -62,12 +64,15 @@ fn missing_subcommand_is_an_error() {
 }
 
 #[test]
-fn stubbed_subcommand_fails_clearly() {
+fn note_outside_a_session_says_where_to_go() {
     bbx()
         .args(["note", "x"])
+        .env_remove("BBX_SESSION_SOCKET")
+        .env_remove("BBX_SESSION_ID")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("not implemented yet"));
+        .stderr(predicate::str::contains("not inside a recorded session"))
+        .stderr(predicate::str::contains("--session last"));
 }
 
 #[test]

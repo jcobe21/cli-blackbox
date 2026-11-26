@@ -1,0 +1,47 @@
+---
+source: src/cli.rs
+expression: "help(&[\"bbx\", \"attach\", \"--help\"])"
+---
+Copy a file into the running session.
+
+The copy goes to the session's attachments/ folder (a file with the same
+name becomes name-2.ext, ...), and the timeline and report say where it
+came from. Take a scope capture, a log or a config as it was right then:
+later changes to the original don't affect the copy.
+
+Refused: folders (pack them with tar first), devices and pipes, files over
+--max-size (50M by default), and, unless --force, files that look like
+they hold secrets, by the same rules as `bbx start --track-files`:
+  - anything in a .ssh, .gnupg, .password-store, .aws or .kube folder;
+  - .env*, .netrc, .pgpass, id_*, *.key, *_key, *.pem, *.p12, *.pfx, *.kdbx;
+  - names containing secret, password, passwd, token or credential;
+  - /etc/shadow and /etc/gshadow.
+
+It prints nothing when it works. `--session last` adds the file to the
+most recent finished session instead.
+
+Usage: bbx attach [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>
+          File to attach
+
+Options:
+      --force
+          Attach it even if it looks like it holds secrets
+
+      --max-size <SIZE>
+          Largest file accepted, e.g. 200M or 1G
+          
+          [default: 50M]
+
+      --session <ID>
+          Add it to a finished session instead: an id from `bbx list`, or `last`
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  bbx attach ./scope_capture.png
+  bbx attach --max-size 200M /var/log/deploy.log
+  bbx attach --session last ~/Downloads/datasheet.pdf
