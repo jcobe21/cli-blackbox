@@ -428,6 +428,87 @@ pub fn list_sessions(sessions_dir: &Path) -> Result<Vec<SessionDir>> {
     Ok(sessions)
 }
 
+/// Picks the session a user meant by `query`: `last`, an exact id, or a
+/// unique id prefix (ids start with the date, so `20261022-14` is enough).
+/// An exact id wins over longer ids that merely start with it, which matters
+/// because `-2`, `-3` suffixes make some ids prefixes of others.
+///
+/// One shared rule for `report`, `show` and `rm`, so they can't disagree
+/// about what an id means. `sessions` must be sorted oldest first, as
+/// [`list_sessions`] returns it.
+pub fn resolve_session(sessions: &[SessionDir], query: &str) -> Result<SessionDir> {
+    // Ids start with a date, so `last` can't be one.
+    if query == "last" {
+        return sessions
+            .last()
+            .cloned()
+            .context("no sessions yet; `bbx start \"<title>\"` records one");
+    }
+    if let Some(exact) = sessions.iter().find(|s| s.id == query) {
+        return Ok(exact.clone());
+    }
+    let matches: Vec<&SessionDir> = if query.is_empty() {
+        Vec::new()
+    } else {
+        sessions
+            .iter()
+            .filter(|s| s.id.starts_with(query))
+            .collect()
+    };
+    match matches.as_slice() {
+        [] => bail!("no session `{query}`; `bbx list` shows the ids"),
+        [one] => Ok((*one).clone()),
+        many => {
+            const SHOWN: usize = 5;
+            let mut ids: Vec<&str> = many.iter().take(SHOWN).map(|s| s.id.as_str()).collect();
+            if many.len() > SHOWN {
+                ids.push("...");
+            }
+            bail!(
+                "`{query}` matches {} sessions ({}); give more of the id",
+                many.len(),
+                ids.join(", ")
+            )
+        }
+    }
+}
+
+/// Deletes a session directory. Refuses anything that isn't a real
+/// (non-symlink) directory directly inside `sessions_dir`, so a wrong path
+/// can never take other files with it.
+pub fn delete_session(sessions_dir: &Path, session: &SessionDir) -> Result<()> {
+    let root = fs::canonicalize(sessions_dir)
+        .with_context(|| format!("resolving {}", sessions_dir.display()))?;
+    let meta = fs::symlink_metadata(&session.path)
+        .with_context(|| format!("looking at {}", session.path.display()))?;
+    let inside = session.path.parent().and_then(|p| fs::canonicalize(p).ok()) == Some(root)
+        && session
+            .path
+            .file_name()
+            .is_some_and(|n| n == session.id.as_str());
+    if !meta.is_dir() || !inside {
+        bail!(
+            "refusing to delete {}: it is not a session directory inside {}",
+            session.path.display(),
+            sessions_dir.display()
+        );
+    }
+    fs::remove_dir_all(&session.path)
+        .with_context(|| format!("deleting {}", session.path.display()))
+}
+
+/// True if the session has a `session_end` event. Without one it is still
+/// recording or was killed; the log doesn't say which (it holds no pid).
+pub fn has_ended(session: &SessionDir) -> bool {
+    read_events(&session.path.join(EVENTS_FILE))
+        .map(|r| {
+            r.events
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::SessionEnd { .. }))
+        })
+        .unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,6 +670,84 @@ mod tests {
             .map(|s| s.id)
             .collect();
         assert_eq!(listed, [a.id, b.id]);
+    }
+
+    fn dirs(ids: &[&str]) -> Vec<SessionDir> {
+        ids.iter()
+            .map(|id| SessionDir {
+                id: id.to_string(),
+                path: PathBuf::from(id),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn resolve_accepts_last_exact_and_unique_prefix() {
+        let s = dirs(&[
+            "20261021-100000-a",
+            "20261022-140000-b",
+            "20261022-150000-c",
+        ]);
+        assert_eq!(resolve_session(&s, "last").unwrap().id, "20261022-150000-c");
+        assert_eq!(
+            resolve_session(&s, "20261021-100000-a").unwrap().id,
+            "20261021-100000-a"
+        );
+        assert_eq!(
+            resolve_session(&s, "20261022-14").unwrap().id,
+            "20261022-140000-b"
+        );
+        assert!(resolve_session(&[], "last").is_err());
+        assert!(resolve_session(&s, "nope").is_err());
+        assert!(resolve_session(&s, "").is_err());
+    }
+
+    #[test]
+    fn resolve_reports_ambiguity_and_prefers_exact() {
+        let s = dirs(&[
+            "20261022-140000-b",
+            "20261022-140000-b-2",
+            "20261022-150000-c",
+        ]);
+        let err = resolve_session(&s, "20261022-1").unwrap_err().to_string();
+        assert!(err.contains("matches 3 sessions"), "{err}");
+        assert!(err.contains("20261022-150000-c"), "{err}");
+        assert_eq!(
+            resolve_session(&s, "20261022-140000-b").unwrap().id,
+            "20261022-140000-b"
+        );
+        assert!(resolve_session(&s, "20261022-14").is_err());
+    }
+
+    #[test]
+    fn delete_removes_only_real_session_dirs() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("sessions");
+        let a = create_session_dir(&sessions, "a", datetime!(2026-10-19 09:05:07 UTC)).unwrap();
+        fs::write(a.path.join("meta.json"), "{}").unwrap();
+        delete_session(&sessions, &a).unwrap();
+        assert!(!a.path.exists());
+
+        // A directory elsewhere, or the sessions dir itself, is refused.
+        let outside = root.path().join("precious");
+        fs::create_dir(&outside).unwrap();
+        for path in [outside.clone(), sessions.clone(), sessions.join("..")] {
+            let fake = SessionDir {
+                id: "precious".into(),
+                path,
+            };
+            assert!(delete_session(&sessions, &fake).is_err());
+        }
+        assert!(outside.exists() && sessions.exists());
+
+        // A symlink named like a session is refused and its target survives.
+        std::os::unix::fs::symlink(&outside, sessions.join("link")).unwrap();
+        let link = SessionDir {
+            id: "link".into(),
+            path: sessions.join("link"),
+        };
+        assert!(delete_session(&sessions, &link).is_err());
+        assert!(outside.exists());
     }
 
     #[test]
