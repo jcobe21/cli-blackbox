@@ -14,7 +14,12 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | `bbx start --track-files "<title>"` | ✅ | Also saves the changes commands make to the files they name (see below). Off by default. |
 | `-h` / `--help` | ✅ | `-h` is a summary; `--help` adds a quick start, where sessions are kept and the environment variables. `bbx <command> --help` (or `bbx help <command>`) explains each command; `bbx start --help` lists exactly which files are never read. Unimplemented commands are marked as such. |
 | `bbx list` | ✅ | One row per session: id, start time, duration, number of commands (the closing `exit` isn't counted), title. |
-| `bbx note`, `bbx attach`, `bbx show` | ⏳ M2 | Print "not implemented yet". |
+| `bbx show <id\|last\|prefix>` | ✅ | Timeline in the terminal: relative time, duration, ✓/✗ exit code, cwd changes, notes, attachments, file changes. `-o/--output` adds cleaned and trimmed output, `--failed` shows only failures, `--cmd N` shows one command's full output (same numbering as `report`). Colour only on a TTY, honours `NO_COLOR`, `--color auto\|always\|never`. Works on unfinished and damaged sessions. |
+| `bbx rm <id\|last>…` | ✅ | Deletes sessions. Asks on a TTY unless `-y`. Refuses the session being recorded and anything outside the sessions folder (`..`, absolute paths, symlinks). |
+| `bbx completions <shell>` | ✅ | Prints shell completions (bash, zsh, fish, …). |
+| `bbx list --json` | ✅ | Machine-readable list with stable fields: `id, path, title, host, started_at, ended_at, duration_secs, commands`. |
+| Session ids | ✅ | `report`, `show` and `rm` accept a full id, `last`, or a unique prefix. An ambiguous prefix lists the matches. |
+| `bbx note`, `bbx attach` | ⏳ M2 | Print "not implemented yet". |
 | `bbx report <id>` | ✅ | Writes `report.md` in the session folder: a readable account, made on this machine without an LLM (see below). `bbx report last` for the most recent session. |
 | `bbx report --llm …` | ⏳ M5 | Prints "not implemented yet". |
 

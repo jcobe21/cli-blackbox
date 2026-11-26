@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation: event schema, session layout, ADR 001 to ADR 004,
   features, testing guide, development log, use cases.
 - `scripts/check.sh` and `scripts/measure-latency.py`.
-- Command-line skeleton: `note`, `attach`, `show` and `report --llm` are
+- Command-line skeleton: `note`, `attach` and `report --llm` are
   accepted but not implemented yet.
 - `bbx start --track-files`: notes which files named in a command it created,
   modified or deleted (size, lines added/removed) and saves the change as a
@@ -45,6 +45,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that removed, moved or copied files (`rm`, `mv`, `cp`, …), whose effect
   nothing recorded.
 - `bbx report last` reports on the most recent session.
+- `bbx show <id|last>`: session timeline in the terminal, with `--output`,
+  `--failed`, `--cmd N` and `--color auto|always|never` (honours `NO_COLOR`).
+- `bbx rm <id|last>…` deletes sessions, with confirmation unless `-y`.
+- `bbx completions <shell>` prints shell completions.
+- `bbx list --json` with stable field names.
+- Sessions can be named by full id, `last` or a unique prefix in `report`,
+  `show` and `rm`.
 
 ### Fixed
 
