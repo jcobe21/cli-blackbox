@@ -350,6 +350,22 @@ fn completions_are_printed_for_every_shell() {
 }
 
 #[test]
+fn completions_report_a_write_error_instead_of_panicking() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_bbx"))
+        .args(["completions", "bash"])
+        .stdout(full)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[test]
 fn list_json_has_stable_fields() {
     let data = tempfile::tempdir().unwrap();
     fixture(data.path(), "20261022-140000-demo", "Demo");

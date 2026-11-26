@@ -7,7 +7,7 @@ mod report;
 mod store;
 mod view;
 
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 
 use anyhow::{bail, Result};
 use clap::{CommandFactory, Parser};
@@ -80,7 +80,11 @@ fn main() -> Result<()> {
         }
         Command::Completions { shell } => {
             let mut command = Cli::command();
-            clap_complete::generate(shell, &mut command, "bbx", &mut std::io::stdout());
+            // clap_complete panics when its writer fails (full disk, closed
+            // pipe), so render into memory and do the fallible write here.
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut command, "bbx", &mut script);
+            std::io::stdout().write_all(&script)?;
             return Ok(());
         }
         Command::Report { id, llm } => {
