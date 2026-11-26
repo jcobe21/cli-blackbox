@@ -16,6 +16,21 @@
 //! Redact *cleaned* text (escape codes removed): colour codes in the middle
 //! of a token would otherwise hide it from the rules. Redact whole texts
 //! before trimming them: a private key block spans many lines.
+//!
+//! # Using it
+//!
+//! ```ignore
+//! let redactor = Redactor::new(Scope::Secrets); // or Redactor::default()
+//! let mut total = Findings::default();
+//! let safe = redactor.redact_into(&text, &mut total); // String, secrets replaced
+//! // ... once per piece of text, then:
+//! eprintln!("bbx: redacted {total}"); // "3 secrets (2 github-token, 1 url-password)"
+//! ```
+//!
+//! [`Redactor::redact`] gives the text and that text's [`Findings`] instead.
+//! Redacting is idempotent (placeholders are never matched again), so text
+//! already redacted can safely go through again. It never fails and never
+//! panics; it is pure, so any thread may call it.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -82,6 +97,15 @@ impl Redactor {
             text: current,
             findings,
         }
+    }
+
+    /// [`Redactor::redact`] for callers that redact many texts and report
+    /// one total (the report, the LLM prompt): adds this text's findings to
+    /// `total` and returns the redacted text.
+    pub fn redact_into(&self, text: &str, total: &mut Findings) -> String {
+        let out = self.redact(text);
+        total.merge(&out.findings);
+        out.text
     }
 }
 
