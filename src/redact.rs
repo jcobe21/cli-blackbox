@@ -472,9 +472,20 @@ fn is_value(v: &str) -> bool {
     let template = v.starts_with("$(") || v.starts_with("{{") || v.starts_with("${{");
     let mask = v.chars().all(|c| matches!(c, '*' | '•' | '●'));
     let placeholder = v.starts_with('<') && v.ends_with('>');
-    let keyword = ["null", "none", "nil", "true", "false", "undefined"]
-        .iter()
-        .any(|k| v.eq_ignore_ascii_case(k));
+    // `(using password: YES)` is MySQL saying whether one was given.
+    let word = v.strip_suffix(')').unwrap_or(v);
+    let keyword = [
+        "null",
+        "none",
+        "nil",
+        "true",
+        "false",
+        "undefined",
+        "yes",
+        "no",
+    ]
+    .iter()
+    .any(|k| word.eq_ignore_ascii_case(k));
     !(env_ref || template || mask || placeholder || keyword)
 }
 
@@ -872,6 +883,10 @@ pub(crate) mod tests {
         // Messages that happen to follow a colon.
         keeps("passwd: all authentication tokens updated successfully.");
         keeps("passwd: password updated successfully");
+        keeps(
+            "ERROR 1045 (28000): Access denied for user 'root'@'localhost' (using password: YES)",
+        );
+        keeps("Access denied (using password: NO)");
         // Not secrets.
         keeps("password=$DB_PASS token=${GITHUB_TOKEN} secret=$(cat s.txt)");
         keeps("max_tokens=4096 tokenizer: bert-base-uncased bypass=1");
