@@ -382,3 +382,38 @@ fn list_json_has_stable_fields() {
     assert_eq!(first["duration_secs"], 60);
     assert_eq!(first["started_at"], "2026-10-22T14:00:00.000000Z");
 }
+
+#[test]
+fn a_reader_that_stops_early_is_not_an_error() {
+    use std::io::Read;
+    use std::process::Stdio;
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture(data.path(), "20261022-140000-demo", "Demo");
+    // Far more than a pipe buffer, so `show --cmd 1` is still writing when
+    // we hang up. (`list --json` is small: that half only catches it if bbx
+    // is mid-write, but it can't fail spuriously.) Lines end in `\r\n` as
+    // a tty writes them; a bare `\n` keeps the column, and 20 000 of those
+    // make lines so long that cleaning takes minutes.
+    let big = "x".repeat(78) + "\r\n";
+    std::fs::write(dir.join("output.raw"), big.repeat(20_000)).unwrap();
+    let events = std::fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    let events = events.replace(r#""len":6"#, r#""len":1600000"#);
+    std::fs::write(dir.join("events.jsonl"), events).unwrap();
+    for args in [&["show", "last", "--cmd", "1"][..], &["list", "--json"][..]] {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_bbx"))
+            .args(args)
+            .env("BBX_DATA_DIR", data.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut first = [0u8; 1];
+        let mut stdout = child.stdout.take().unwrap();
+        let _ = stdout.read(&mut first);
+        drop(stdout);
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        assert!(!stderr.contains("Broken pipe"), "{args:?}: {stderr}");
+    }
+}

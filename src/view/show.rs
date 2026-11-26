@@ -315,8 +315,10 @@ pub fn list_json(out: &mut impl Write, sessions: &[SessionDir]) -> Result<()> {
             })
         })
         .collect();
-    serde_json::to_writer_pretty(&mut *out, &items)?;
-    writeln!(out)?;
+    // Serialised to a string first so a failed write stays an `io::Error`
+    // (main ignores a closed pipe by looking for one).
+    let text = serde_json::to_string_pretty(&items)?;
+    writeln!(out, "{text}")?;
     Ok(())
 }
 

@@ -28,6 +28,24 @@ fn use_color(choice: ColorChoice) -> bool {
     }
 }
 
+/// A reader that stops early (`bbx show last | head`, quitting `less`) closes
+/// the pipe; Rust ignores SIGPIPE, so the next write fails with EPIPE. That
+/// is the reader's choice, not an error worth an `Error:` line and status 1.
+fn ignore_closed_pipe(result: Result<()>) -> Result<()> {
+    match result {
+        Err(err)
+            if err.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+            }) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let name = match cli.command {
@@ -37,14 +55,14 @@ fn main() -> Result<()> {
         }
         Command::List { json } => {
             let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
-            if json {
-                view::list_json(&mut std::io::stdout().lock(), &sessions)?;
+            let printed = if json {
+                view::list_json(&mut std::io::stdout().lock(), &sessions)
             } else {
                 // Read while still single-threaded (see `time` docs on soundness).
                 let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
-                view::list(&mut std::io::stdout().lock(), &sessions, local)?;
-            }
-            return Ok(());
+                view::list(&mut std::io::stdout().lock(), &sessions, local)
+            };
+            return ignore_closed_pipe(printed);
         }
         Command::Note { .. } => "note",
         Command::Attach { .. } => "attach",
@@ -61,18 +79,18 @@ fn main() -> Result<()> {
             // Lenient: a damaged session should still show what it can.
             let loaded = report::load_with(&session, true)?;
             let mut out = std::io::stdout().lock();
-            match cmd {
-                Some(n) => view::show_command(&mut out, &loaded, n)?,
+            let printed = match cmd {
+                Some(n) => view::show_command(&mut out, &loaded, n),
                 None => {
                     let opts = view::ShowOptions {
                         output,
                         failed,
                         color: use_color(color),
                     };
-                    view::show(&mut out, &loaded, opts, local)?;
+                    view::show(&mut out, &loaded, opts, local)
                 }
-            }
-            return Ok(());
+            };
+            return ignore_closed_pipe(printed);
         }
         Command::Rm { ids, yes } => {
             remove::remove(&store::sessions_dir(&store::data_dir()?), &ids, yes)?;
@@ -84,8 +102,7 @@ fn main() -> Result<()> {
             // pipe), so render into memory and do the fallible write here.
             let mut script = Vec::new();
             clap_complete::generate(shell, &mut command, "bbx", &mut script);
-            std::io::stdout().write_all(&script)?;
-            return Ok(());
+            return ignore_closed_pipe(std::io::stdout().write_all(&script).map_err(Into::into));
         }
         Command::Report { id, llm } => {
             if llm.is_some() {
