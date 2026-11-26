@@ -75,20 +75,29 @@ in the diff file.
 | `skipped`       | string \| null  | Why there is no diff: `binary`, `too_large` (over 1 MiB), `unreadable`, `sensitive`, `deleted` (old content is never kept) or `not_a_file` (a folder). |
 
 ### `note`
+Written by `bbx note` ([ADR 005](decisions/005-session-ipc.md)): by the recorder
+during a session, or by `bbx note --session` after it (then it comes after
+`session_end`).
+
 | Field  | Type   | Meaning                      |
 |--------|--------|------------------------------|
-| `text` | string | Text passed to `bbx note`.    |
+| `text` | string | Text passed to `bbx note` (words joined by spaces, or stdin). Never empty; trailing newlines removed; may contain newlines; at most 64 KiB. |
 
 ### `attachment`
+Written by `bbx attach` once the copy is complete, so `stored_as` always exists
+when the event does. Like `note`, it can come after `session_end` (`--session`).
+
 | Field           | Type    | Meaning                                                  |
 |-----------------|---------|----------------------------------------------------------|
-| `original_path` | string  | Absolute path of the file the user attached.             |
-| `stored_as`     | string  | Path relative to the session dir, e.g. `attachments/scope.png`. |
+| `original_path` | string  | Absolute path of the file the user attached (as given, symlinks not resolved). |
+| `stored_as`     | string  | Path relative to the session dir, e.g. `attachments/scope.png` (see [session-layout.md](session-layout.md#attachments)). |
 | `size_bytes`    | integer | Size of the copied file.                                 |
 
 ### `session_end`
-Always the last event of a cleanly finished session. If it's missing, the session
-crashed or was killed; it's still readable.
+The last event of the recording itself: always written when a session ends
+cleanly. If it's missing, the session crashed or was killed; it's still readable.
+Notes and attachments added afterwards with `--session` follow it (since
+2026-11-26), so readers must look for it, not assume it is the last line.
 
 | Field       | Type            | Meaning                                       |
 |-------------|-----------------|-----------------------------------------------|
@@ -121,6 +130,11 @@ so recording problems show up in the timeline.
 - Adding an optional field or a new event type is additive: `schema_version` stays.
 - Removing or renaming a field, or changing its type or meaning, is breaking:
   bump `schema_version` and ship a migration that reads the old version.
+
+## Changes
+
+- 2026-11-26: `note` and `attachment` events can follow `session_end` (added later
+  with `--session`, ADR 005). No field changed; `schema_version` stays `1`.
 
 ## Possible additions
 
