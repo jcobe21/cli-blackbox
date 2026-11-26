@@ -7,6 +7,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -204,12 +205,19 @@ pub struct EventLog {
 impl EventLog {
     /// Creates a new, empty log. Fails if the file already exists, so an
     /// existing session can never be overwritten.
+    ///
+    /// The file stays locked (`flock`) while the log is open, i.e. for the
+    /// whole recording, so [`EventLog::open_existing`] can tell a live
+    /// session from a finished one even when the recorder has no socket.
+    /// The kernel drops the lock when the process dies, `kill -9` included.
     pub fn create(path: &Path) -> Result<Self> {
         let file = OpenOptions::new()
             .append(true)
             .create_new(true)
             .open(path)
             .with_context(|| format!("creating {}", path.display()))?;
+        // A file system without locks only loses that extra check.
+        let _ = rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive);
         Ok(Self { file, next_seq: 0 })
     }
 
@@ -217,7 +225,9 @@ impl EventLog {
     /// a note or attachment after the fact (`bbx note --session`, ADR 005).
     ///
     /// The file is locked (`flock`) until the log is dropped, so two of
-    /// these running at once can't hand out the same `seq`. The next `seq`
+    /// these running at once can't hand out the same `seq`; a log still
+    /// locked after [`LOCK_WAIT`] belongs to a recording that is still
+    /// running (see [`EventLog::create`]) and is refused. The next `seq`
     /// comes from the raw lines, including event types this version doesn't
     /// know. A cut-off last line (the recorder died mid-write) is refused:
     /// appending after it would turn it into a broken line in the middle of
@@ -228,8 +238,7 @@ impl EventLog {
             .append(true)
             .open(path)
             .with_context(|| format!("opening {}", path.display()))?;
-        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
-            .with_context(|| format!("locking {}", path.display()))?;
+        lock_for_append(&file, path)?;
         let mut text = String::new();
         file.read_to_string(&mut text)
             .with_context(|| format!("reading {}", path.display()))?;
@@ -374,6 +383,31 @@ pub fn data_dir() -> Result<PathBuf> {
 
 pub fn sessions_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("sessions")
+}
+
+/// How long [`EventLog::open_existing`] waits for another `bbx` adding to
+/// the same finished session before giving up.
+const LOCK_WAIT: Duration = Duration::from_secs(1);
+
+/// Takes the exclusive lock on a log, waiting up to [`LOCK_WAIT`].
+fn lock_for_append(file: &File, path: &Path) -> Result<()> {
+    use rustix::fs::{flock, FlockOperation};
+    let deadline = Instant::now() + LOCK_WAIT;
+    loop {
+        match flock(file, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(()),
+            Err(rustix::io::Errno::WOULDBLOCK) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(rustix::io::Errno::WOULDBLOCK) => bail!(
+                "{} is in use: the session is still being recorded \
+                 (or another bbx is adding to it right now)",
+                path.display()
+            ),
+            // No locks on this file system: the socket check still applies.
+            Err(_) => return Ok(()),
+        }
+    }
 }
 
 /// A session directory on disk. Its name is the session id.
@@ -675,6 +709,22 @@ mod tests {
         let read = read_events(&path).unwrap();
         assert_eq!(read.events.last().unwrap().seq, 2);
         assert_eq!((read.unknown, read.truncated), (1, false));
+    }
+
+    #[test]
+    fn open_existing_refuses_a_log_that_is_still_being_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(EVENTS_FILE);
+        let mut live = EventLog::create(&path).unwrap();
+        live.append(EventKind::Note { text: "a".into() }).unwrap();
+        let err = EventLog::open_existing(&path).unwrap_err().to_string();
+        assert!(err.contains("still being recorded"), "{err}");
+        drop(live);
+        let mut later = EventLog::open_existing(&path).unwrap();
+        assert_eq!(
+            later.append(EventKind::Note { text: "b".into() }).unwrap(),
+            1
+        );
     }
 
     #[test]
