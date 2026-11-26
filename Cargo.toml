@@ -5,6 +5,11 @@ edition = "2021"
 description = "A flight recorder for technical terminal sessions"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
+repository = "https://github.com/jcobe21/cli-blackbox"
+homepage = "https://github.com/jcobe21/cli-blackbox"
+readme = "README.md"
+keywords = ["terminal", "recorder", "bash", "debugging", "cli"]
+categories = ["command-line-utilities", "development-tools::debugging"]
 publish = false
 
 [[bin]]
