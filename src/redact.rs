@@ -421,6 +421,14 @@ fn specs() -> Vec<Spec> {
     ]
 }
 
+/// Compiles a rule pattern with ASCII word boundaries. A Unicode `\b`
+/// stops the regex crate's fast engine on any non-ASCII text (one `…` or
+/// `é` is enough), and the slow fallback took ~1 min per 8 MiB of output.
+/// Secrets and key names are ASCII, so nothing is lost.
+fn compile(pattern: &str) -> Result<Regex, regex::Error> {
+    Regex::new(&pattern.replace(r"\b", r"(?-u:\b)"))
+}
+
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     specs()
         .into_iter()
@@ -429,7 +437,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             pii: spec.pii,
             // The patterns are fixed, and the `every_pattern_compiles` test
             // builds each one, so this can't fail at run time.
-            regex: Regex::new(&spec.pattern).expect("built-in redaction pattern compiles"),
+            regex: compile(&spec.pattern).expect("built-in redaction pattern compiles"),
             check: spec.check,
         })
         .collect()
@@ -575,7 +583,7 @@ pub(crate) mod tests {
     fn every_pattern_compiles() {
         let specs = specs();
         for spec in &specs {
-            assert!(Regex::new(&spec.pattern).is_ok(), "{}", spec.id);
+            assert!(compile(&spec.pattern).is_ok(), "{}", spec.id);
         }
         assert_eq!(RULES.len(), specs.len());
     }
