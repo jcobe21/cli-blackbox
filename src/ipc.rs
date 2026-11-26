@@ -22,7 +22,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{bail, Context, Result};
@@ -222,6 +222,7 @@ fn remove_stale(dir: &Path, older_than: Duration) {
 pub struct Server {
     path: PathBuf,
     stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
 }
 
 impl Server {
@@ -239,29 +240,44 @@ impl Server {
         remove_stale(&dir, STALE_AGE);
         let listener = bind(&path)?;
         // From here on, `drop` removes the file.
-        let server = Self {
+        let mut server = Self {
             path,
             stop: Arc::new(AtomicBool::new(false)),
+            thread: None,
         };
         // The folder already keeps others out; this is a second lock.
         fs::set_permissions(&server.path, fs::Permissions::from_mode(0o600))
             .with_context(|| format!("restricting {}", server.path.display()))?;
         let stop = Arc::clone(&server.stop);
-        thread::spawn(move || serve(&listener, &stop, handler));
+        server.thread = Some(thread::spawn(move || serve(&listener, &stop, handler)));
         Ok(server)
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Stops taking new requests and removes the socket file; a request
+    /// already being handled is still answered. Safe to call twice.
+    pub fn stop(&mut self) {
+        if self.stop.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Wakes the thread from `accept` so it sees `stop` and ends.
+        let _ = UnixStream::connect(&self.path);
+        let _ = fs::remove_file(&self.path);
+    }
+
+    /// True once the last request has been handled after [`Server::stop`],
+    /// so the recorder knows no more events can come from it.
+    pub fn is_finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        // Wakes the thread from `accept` so it sees `stop` and ends.
-        let _ = UnixStream::connect(&self.path);
-        let _ = fs::remove_file(&self.path);
+        self.stop();
     }
 }
 
@@ -535,6 +551,40 @@ mod tests {
         drop(server);
         assert!(!path.exists());
         assert!(!is_listening(&path));
+    }
+
+    #[test]
+    fn a_stopped_server_finishes_the_request_in_hand() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (started, handling) = mpsc::channel();
+        let (release, wait) = mpsc::channel::<()>();
+        let mut server = Server::start(tmp.path().join("bbx/s.sock"), move |_| {
+            let _ = started.send(());
+            let _ = wait.recv();
+            Response::Ok {
+                seq: 1,
+                stored_as: None,
+            }
+        })
+        .unwrap();
+        let path = server.path().to_path_buf();
+        let client = thread::spawn(move || send(&path, &note("slow")));
+        handling.recv().unwrap();
+
+        server.stop();
+        assert!(!server.path().exists(), "no new requests");
+        assert!(!server.is_finished(), "still answering the one in hand");
+        release.send(()).unwrap();
+        assert!(matches!(
+            client.join().unwrap(),
+            Response::Ok { seq: 1, .. }
+        ));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !server.is_finished() {
+            assert!(std::time::Instant::now() < deadline, "serve thread hung");
+            thread::sleep(Duration::from_millis(10));
+        }
+        server.stop();
     }
 
     #[test]

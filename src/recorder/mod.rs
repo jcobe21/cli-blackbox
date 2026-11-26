@@ -22,7 +22,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty};
@@ -48,6 +48,9 @@ const DRAIN_TIMEOUT: Duration = Duration::from_millis(200);
 /// How long the socket thread waits for the main loop to write a note.
 /// Shorter than the client's own wait, so the client hears why.
 const ANNOTATION_TIMEOUT: Duration = Duration::from_secs(5);
+/// How often the end-of-session drain checks whether the socket thread is
+/// done.
+const DRAIN_POLL: Duration = Duration::from_millis(20);
 
 /// What the main loop is fed.
 enum Input {
@@ -127,7 +130,7 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
 
     let (inputs, received) = mpsc::channel();
     // Recording works without it; only notes and attachments are lost.
-    let ipc = match start_ipc(&session, inputs.clone()) {
+    let mut ipc = match start_ipc(&session, inputs.clone()) {
         Ok(server) => Some(server),
         Err(err) => {
             eprintln!(
@@ -190,10 +193,13 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
     };
     let status = recording.pump(&received, &mut *child)?;
     recording.finish();
-    // Stop taking notes before `session_end`, then write the ones that
-    // already arrived, so none comes after it.
+    // Stop taking notes before `session_end`, then write the ones already
+    // on their way, so none comes after it.
+    if let Some(server) = &mut ipc {
+        server.stop();
+    }
+    recording.drain_annotations(&received, ipc.as_ref());
     drop(ipc);
-    recording.drain_annotations(&received);
 
     signals_handle.close();
     let _ = signal_thread.join();
@@ -284,12 +290,21 @@ impl Recording {
         self.note_error(result.map(drop));
     }
 
-    /// Writes the notes that arrived after the shell exited. Late output
-    /// (from background jobs) is dropped, as it was before notes existed.
-    fn drain_annotations(&mut self, inputs: &Receiver<Input>) {
-        while let Ok(input) = inputs.try_recv() {
-            if let Input::Annotation(annotation) = input {
-                self.annotate(annotation);
+    /// Writes the notes that arrived after the shell exited, and waits (at
+    /// most [`ANNOTATION_TIMEOUT`]) for one the stopped `server` is still
+    /// handling, e.g. a file being copied. Late output (from background
+    /// jobs) is dropped, as it was before notes existed.
+    fn drain_annotations(&mut self, inputs: &Receiver<Input>, server: Option<&ipc::Server>) {
+        let deadline = Instant::now() + ANNOTATION_TIMEOUT;
+        while Instant::now() < deadline {
+            // Checked before waiting: a finished server has already sent
+            // everything it will send.
+            let serving = server.is_some_and(|s| !s.is_finished());
+            match inputs.recv_timeout(DRAIN_POLL) {
+                Ok(Input::Annotation(annotation)) => self.annotate(annotation),
+                Ok(Input::Output(_)) => {}
+                Err(RecvTimeoutError::Timeout) if serving => {}
+                Err(_) => break,
             }
         }
     }
