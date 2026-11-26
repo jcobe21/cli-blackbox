@@ -23,8 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation: event schema, session layout, ADR 001 to ADR 004,
   features, testing guide, development log, use cases.
 - `scripts/check.sh` and `scripts/measure-latency.py`.
-- Command-line skeleton: `note`, `attach` and `report --llm` are
-  accepted but not implemented yet.
+- Command-line skeleton: `report --llm` is accepted but not implemented yet.
 - `bbx start --track-files`: notes which files named in a command it created,
   modified or deleted (size, lines added/removed) and saves the change as a
   replayable diff in `diffs/<seq>.diff`. Sensitive, binary and large files are
@@ -52,6 +51,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bbx list --json` with stable field names.
 - Sessions can be named by full id, `last` or a unique prefix in `report`,
   `show` and `rm`.
+- `bbx note <text>` adds a note to the running session (`-` reads it from
+  stdin, up to 64 KiB); prints nothing on success.
+- `bbx attach <path>` copies a file into the session's `attachments/` (unique
+  safe names like `scope-2.png`); refuses folders, devices, files over
+  `--max-size` (default 50M) and, unless `--force`, files that look like secrets.
+- `--session <id|last>` on both adds a note or file to a finished session.
+- Recorded shells get `BBX_SESSION_SOCKET`, the recorder's private Unix socket
+  (ADR 005).
 
 ### Fixed
 

@@ -19,7 +19,10 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | `bbx completions <shell>` | ✅ | Prints shell completions (bash, zsh, fish, …). |
 | `bbx list --json` | ✅ | Machine-readable list with stable fields: `id, path, title, host, started_at, ended_at, duration_secs, commands`. |
 | Session ids | ✅ | `report`, `show` and `rm` accept a full id, `last`, or a unique prefix. An ambiguous prefix lists the matches. |
-| `bbx note`, `bbx attach` | ⏳ M2 | Print "not implemented yet". |
+| `bbx note <text>` | ✅ | From inside a session: adds a note, logged in order between the commands around it. `-` reads it from stdin (up to 64 KiB). Prints nothing on success. |
+| `bbx attach <path>` | ✅ | From inside a session: copies a file into `attachments/` under a safe, unique name (`scope-2.png`). Refuses folders, devices, files over `--max-size` (default 50M) and, unless `--force`, files that look like secrets (same rules as `--track-files`). |
+| `--session <id\|last>` on `note`/`attach` | ✅ | Adds a note or file to a finished or killed session after the fact. Refuses a session that is still recording. |
+| `BBX_SESSION_SOCKET` | ✅ | Private Unix socket of the recorder (`$XDG_RUNTIME_DIR/bbx/`), removed on exit, SIGTERM and panic; a socket left by `kill -9` is tidied up (ADR 005). |
 | `bbx report <id>` | ✅ | Writes `report.md` in the session folder: a readable account, made on this machine without an LLM (see below). `bbx report last` for the most recent session. |
 | `bbx report --llm …` | ⏳ M5 | Prints "not implemented yet". |
 
