@@ -1,0 +1,54 @@
+name: Bug report
+description: Something does not work as documented
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. bbx start "test"
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Output of `bbx --version`
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Linux distribution and architecture
+      placeholder: Fedora 44, x86_64
+    validations:
+      required: true
+  - type: input
+    id: bash
+    attributes:
+      label: Output of `bash --version` (first line)
+    validations:
+      required: true
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal emulator
+      description: Also mention tmux/screen or SSH if involved.
+      placeholder: GNOME Terminal, over SSH
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Extra output
+      description: >
+        Do not paste secrets. Session files (`events.jsonl`, `output.raw`) are
+        not redacted: review them before attaching.
