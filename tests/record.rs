@@ -873,6 +873,13 @@ fn notes_can_be_added_after_the_session_ends() {
         fs::read_to_string(dir.join("attachments/log.txt")).unwrap(),
         "boot ok\n"
     );
+
+    // The report takes late events in its stride.
+    s.outside().args(["report", "last"]).assert().success();
+    let report = fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(report.contains("root cause: loose cable"), "{report}");
+    assert!(report.contains("attachments/log.txt"), "{report}");
+    assert!(!report.contains("didn't finish normally"), "{report}");
 }
 
 #[test]
