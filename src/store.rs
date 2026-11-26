@@ -5,7 +5,7 @@
 //! `docs/session-layout.md`; both are public contracts.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
@@ -23,6 +23,8 @@ pub const EVENTS_FILE: &str = "events.jsonl";
 pub const OUTPUT_FILE: &str = "output.raw";
 /// Folder for the diffs of `bbx start --track-files` (ADR 003).
 pub const DIFFS_DIR: &str = "diffs";
+/// Folder for the files added with `bbx attach` (ADR 005).
+pub const ATTACHMENTS_DIR: &str = "attachments";
 
 /// Environment variable that overrides the data directory. Mainly for tests,
 /// but also handy for keeping sessions on another disk.
@@ -209,6 +211,44 @@ impl EventLog {
             .open(path)
             .with_context(|| format!("creating {}", path.display()))?;
         Ok(Self { file, next_seq: 0 })
+    }
+
+    /// Opens the log of a session that is no longer being recorded, to add
+    /// a note or attachment after the fact (`bbx note --session`, ADR 005).
+    ///
+    /// The file is locked (`flock`) until the log is dropped, so two of
+    /// these running at once can't hand out the same `seq`. The next `seq`
+    /// comes from the raw lines, including event types this version doesn't
+    /// know. A cut-off last line (the recorder died mid-write) is refused:
+    /// appending after it would turn it into a broken line in the middle of
+    /// the file, which readers reject.
+    pub fn open_existing(path: &Path) -> Result<Self> {
+        let mut file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .open(path)
+            .with_context(|| format!("opening {}", path.display()))?;
+        rustix::fs::flock(&file, rustix::fs::FlockOperation::LockExclusive)
+            .with_context(|| format!("locking {}", path.display()))?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)
+            .with_context(|| format!("reading {}", path.display()))?;
+        if !text.is_empty() && !text.ends_with('\n') {
+            bail!(
+                "the last line of {} is incomplete (bbx was stopped while writing it), \
+                 so nothing can be added safely",
+                path.display()
+            );
+        }
+        let last_seq = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|event| event.get("seq").and_then(serde_json::Value::as_u64))
+            .max();
+        Ok(Self {
+            file,
+            next_seq: last_seq.map_or(0, |seq| seq + 1),
+        })
     }
 
     /// Appends an event stamped with the current time; returns its `seq`.
@@ -428,6 +468,23 @@ pub fn list_sessions(sessions_dir: &Path) -> Result<Vec<SessionDir>> {
     Ok(sessions)
 }
 
+/// The session `id` names: an id as printed by `bbx list`, or `last` for
+/// the most recent one (ids start with a date, so `last` can't be one).
+pub fn find_session(sessions_dir: &Path, id: &str) -> Result<SessionDir> {
+    let sessions = list_sessions(sessions_dir)?;
+    if id == "last" {
+        sessions
+            .into_iter()
+            .last()
+            .context("no sessions yet; `bbx start \"<title>\"` records one")
+    } else {
+        sessions
+            .into_iter()
+            .find(|s| s.id == id)
+            .with_context(|| format!("no session `{id}`; `bbx list` shows the ids"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -595,5 +652,67 @@ mod tests {
     fn listing_a_missing_dir_is_empty() {
         let dir = tempfile::tempdir().unwrap();
         assert!(list_sessions(&dir.path().join("nope")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn open_existing_continues_after_the_highest_seq() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(EVENTS_FILE);
+        fs::write(
+            &path,
+            concat!(
+                r#"{"schema_version":1,"seq":0,"ts":"2026-10-16T18:00:00.000000Z","type":"note","text":"a"}"#,
+                "\n",
+                r#"{"schema_version":1,"seq":1,"ts":"2026-10-16T18:00:01.000000Z","type":"from_the_future"}"#,
+                "\n",
+            ),
+        )
+        .unwrap();
+        let mut log = EventLog::open_existing(&path).unwrap();
+        let seq = log.append(EventKind::Note { text: "b".into() }).unwrap();
+        assert_eq!(seq, 2, "unknown event types still use up a seq");
+        drop(log);
+        let read = read_events(&path).unwrap();
+        assert_eq!(read.events.last().unwrap().seq, 2);
+        assert_eq!((read.unknown, read.truncated), (1, false));
+    }
+
+    #[test]
+    fn open_existing_starts_an_empty_log_at_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(EVENTS_FILE);
+        fs::write(&path, "").unwrap();
+        let mut log = EventLog::open_existing(&path).unwrap();
+        assert_eq!(log.append(EventKind::Note { text: "a".into() }).unwrap(), 0);
+    }
+
+    #[test]
+    fn open_existing_refuses_a_cut_off_last_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(EVENTS_FILE);
+        let before = concat!(
+            r#"{"schema_version":1,"seq":0,"ts":"2026-10-16T18:00:00.000000Z","type":"note","text":"a"}"#,
+            "\n",
+            r#"{"schema_version":1,"seq":1,"ts":"2026-10-16T18:00:"#,
+        );
+        fs::write(&path, before).unwrap();
+        let err = EventLog::open_existing(&path).unwrap_err().to_string();
+        assert!(err.contains("incomplete"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn find_session_by_id_or_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = datetime!(2026-10-19 09:05:07 +2);
+        let a = create_session_dir(dir.path(), "first", start).unwrap();
+        let b = create_session_dir(dir.path(), "second", start + time::Duration::SECOND).unwrap();
+        assert_eq!(find_session(dir.path(), &a.id).unwrap().id, a.id);
+        assert_eq!(find_session(dir.path(), "last").unwrap().id, b.id);
+        let err = find_session(dir.path(), "nope").unwrap_err().to_string();
+        assert!(err.contains("bbx list"), "{err}");
+        let empty = tempfile::tempdir().unwrap();
+        let err = find_session(empty.path(), "last").unwrap_err().to_string();
+        assert!(err.contains("bbx start"), "{err}");
     }
 }
