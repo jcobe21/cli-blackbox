@@ -1,0 +1,59 @@
+---
+source: src/cli.rs
+assertion_line: 241
+expression: "help(&[\"bbx\", \"report\", \"--help\"])"
+---
+Write a readable Markdown report of a session.
+
+The report is saved as report.md in the session folder (replacing an older
+one) and has: a summary, a timeline, every command with its output, what
+failed and whether it was tried again, the files changed (with
+--track-files) or the commands that removed, moved or copied files
+(without it), the commands to reproduce the work, and open questions.
+
+`bbx report last` reports on the most recent session.
+
+Output is cleaned up: colours and progress-bar redraws are removed, and
+full-screen programs (nano, vi, less) are noted instead of shown. Long
+output is trimmed to its start, the lines that look like errors or
+warnings, and its end; the full output stays in output.raw.
+
+The report is made on this machine, without an LLM.
+
+Secrets are redacted: tokens and keys in known formats (GitHub, GitLab,
+Slack, Stripe, Google, AWS, OpenAI, Anthropic, npm, JWTs, private key
+blocks), passwords in URLs and command lines (mysql -p..., sshpass -p,
+--password ...), values of password=, token=, secret=, api_key=,
+Authorization: headers and the like, and random-looking strings right
+after a word like key or token. Each is replaced with [REDACTED:<rule>],
+and the report says how many were replaced by which rule. Emails, IP
+addresses, host names, git hashes and UUIDs are kept. The rules can miss a
+secret with no known format or name: check the report before sharing.
+
+Only report.md is redacted. events.jsonl, output.raw and diffs/ keep
+everything exactly as recorded, so nothing is lost; don't share those.
+
+Usage: bbx report [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          Session id (as printed by `bbx list`), or `last` for the most recent
+
+Options:
+      --llm <LLM>
+          Also have an LLM write up the report [not implemented yet]
+
+          Possible values:
+          - ollama:    Local model served by Ollama
+          - anthropic: Anthropic API (requires an API key)
+
+      --no-redact
+          Don't redact secrets: the report shows everything that was on screen,
+          passwords and tokens included. It says so at the top.
+
+      --redact-pii
+          Also redact email addresses and IPv4 addresses (127.x and 0.0.0.0 are
+          kept). Host names are always kept.
+
+  -h, --help
+          Print help (see a summary with '-h')

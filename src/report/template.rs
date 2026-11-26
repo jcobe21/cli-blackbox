@@ -10,7 +10,8 @@ use time::macros::format_description;
 use time::UtcOffset;
 
 use super::compact;
-use super::{Command, Entry, Session};
+use super::{Command, Entry, Redaction, Session};
+use crate::redact::Scope;
 use crate::store::{Change, FileChange, Skip, Timestamp};
 
 /// Diff lines shown per command before pointing to the diff file.
@@ -125,15 +126,43 @@ fn header(md: &mut String, session: &Session, local: UtcOffset) {
          - **When:** {when}\n\
          - **Where:** {}@{} · {} · started in {}\n\
          - **Session:** {} · {tracking}\n\n\
-         > **Not redacted.** This report shows everything that was on screen, \
-         including any password or token that was printed. Check it before sharing.\n\n",
+         > {}\n\n",
         meta.title.trim(),
         meta.user,
         meta.host,
         meta.shell,
         code(&meta.cwd),
         code(&session.id),
+        redaction_line(&session.redaction),
     );
+}
+
+/// Says whether the report was redacted and by which rules, so a reader
+/// knows what the placeholders are and what was left in on purpose.
+fn redaction_line(redaction: &Redaction) -> String {
+    let (scope, findings) = match redaction {
+        Redaction::Off => {
+            return "**Not redacted** (`--no-redact`). This report shows everything that \
+                    was on screen, including any password or token that was printed. \
+                    Check it before sharing."
+                .to_string();
+        }
+        Redaction::On { scope, findings } => (scope, findings),
+    };
+    let what = if findings.is_empty() {
+        "no secrets found".to_string()
+    } else {
+        format!("{findings} replaced with `[REDACTED:<rule>]`")
+    };
+    let kept = match scope {
+        Scope::Secrets => "Emails, IP addresses and host names are kept.",
+        Scope::SecretsAndPii => "Emails and IPv4 addresses are redacted too.",
+    };
+    format!(
+        "**Redacted:** {what}. {kept} The rules can miss a secret with no known \
+         format or name, so check before sharing. The files in the session folder \
+         are not redacted."
+    )
 }
 
 fn summary(md: &mut String, session: &Session, commands: &[&Command]) {
@@ -679,6 +708,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::redact::{Findings, Redactor};
     use crate::report::clean::{self, CleanOutput};
     use crate::store::Meta;
     use time::macros::datetime;
@@ -698,6 +728,15 @@ mod tests {
             output: CleanOutput::default(),
             files: Vec::new(),
             diff: None,
+        }
+    }
+
+    /// What `bbx report` gives a session without secrets: redaction is on
+    /// by default.
+    fn nothing_found() -> Redaction {
+        Redaction::On {
+            scope: Scope::Secrets,
+            findings: Findings::default(),
         }
     }
 
@@ -789,6 +828,7 @@ mod tests {
                 Entry::Command(tail),
             ],
             warnings: vec!["The recording didn't finish normally.".into()],
+            redaction: nothing_found(),
         }
     }
 
@@ -842,6 +882,7 @@ mod tests {
             meta: meta(false),
             entries: commands.into_iter().map(Entry::Command).collect(),
             warnings: Vec::new(),
+            redaction: nothing_found(),
         };
         insta::assert_snapshot!(render(&session, UtcOffset::UTC));
     }
@@ -870,8 +911,274 @@ mod tests {
             meta: meta(false),
             entries: Vec::new(),
             warnings: Vec::new(),
+            redaction: nothing_found(),
         };
         insta::assert_snapshot!(render(&session, UtcOffset::UTC));
+    }
+
+    /// Fake secrets in real formats, built at run time so secret scanners
+    /// don't flag this file. Each one appears somewhere in [`leaky`].
+    struct Planted {
+        github: String,
+        password: &'static str,
+        mysql: &'static str,
+        aws_id: String,
+        aws_secret: String,
+        jwt: String,
+        anthropic: String,
+        key_line: &'static str,
+        stripe: String,
+        google: String,
+        slack: String,
+    }
+
+    fn planted() -> Planted {
+        Planted {
+            github: format!("ghp_{}", "aB3dE6".repeat(6)),
+            password: "hunter2-Xq9",
+            mysql: "S3cretPass",
+            aws_id: format!("AKIA{}", "IOSFODNN7EXAMPLE"),
+            aws_secret: format!("wJalrXUtnFEMI/K7MDENG/{}", "bPxRfiCYEXAMPLEKEY"),
+            jwt: format!(
+                "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJqdWFuIn0.{}",
+                "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+            ),
+            anthropic: format!("sk-ant-api03-{}", "Zx8Qp2Lm4Vn7Rt1Ks9Wd".repeat(3)),
+            key_line: "MIIEowIBAAKCAQEAx5Zx8Qp2Lm4Vn7Rt1Ks9Wd",
+            stripe: format!("sk_live_{}", "Zx8Qp2Lm4Vn7Rt1K"),
+            google: format!("AIza{}", "Sy9Bq2Lm4Vn7Rt1Ks8Wd3Fg6Hj0Kl5Zx7Cv"),
+            slack: format!("xoxb-{}-{}", "1234567890", "AbCdEf123456"),
+        }
+    }
+
+    impl Planted {
+        fn all(&self) -> Vec<&str> {
+            vec![
+                &self.github,
+                self.password,
+                self.mysql,
+                &self.aws_id,
+                &self.aws_secret,
+                &self.jwt,
+                &self.anthropic,
+                self.key_line,
+                &self.stripe,
+                &self.google,
+                &self.slack,
+            ]
+        }
+    }
+
+    /// A session that printed, typed and saved secrets everywhere the report
+    /// looks: commands (and so "How to reproduce"), long trimmed output, the
+    /// tail quoted under "What failed", a key block, a note and a diff.
+    fn leaky(p: &Planted) -> Session {
+        let dir = "/home/user/deploy";
+        let mut export = command(
+            1,
+            &format!("export GITHUB_TOKEN={}", p.github),
+            dir,
+            0,
+            Some(0),
+        );
+        export.output = CleanOutput::default();
+
+        let clone = command(
+            2,
+            &format!(
+                "git clone https://user:{}@git.example.com/infra.git",
+                p.password
+            ),
+            dir,
+            5,
+            Some(9),
+        );
+
+        let mut mysql = command(
+            3,
+            &format!("mysql -u root -p{} -h db1.lab -e 'select 1'", p.mysql),
+            dir,
+            20,
+            Some(21),
+        );
+        mysql.exit_code = Some(1);
+        mysql.output = clean::clean(
+            format!(
+                "mysql: [Warning] Using a password on the command line interface can be insecure.\r\n\
+                 ERROR 1045 (28000): Access denied for user 'root'@'10.0.0.7' (password: YES)\r\n\
+                 retrying with \x1b[1m--password={}\x1b[0m\r\n",
+                p.mysql
+            )
+            .as_bytes(),
+        );
+
+        let mut creds = command(4, "cat ~/.aws/credentials", dir, 30, Some(30));
+        creds.output = clean::clean(
+            format!(
+                "[default]\r\naws_access_key_id = {}\r\naws_secret_access_key = {}\r\n",
+                p.aws_id, p.aws_secret
+            )
+            .as_bytes(),
+        );
+
+        // Long enough to be trimmed; the token is in a line the trim keeps
+        // (the end) and the JWT in the command.
+        let mut curl = command(
+            5,
+            &format!(
+                "curl -sv -H 'Authorization: Bearer {}' https://api.example.com/v1/keys",
+                p.jwt
+            ),
+            dir,
+            40,
+            Some(42),
+        );
+        let mut raw = String::new();
+        for i in 1..=80 {
+            raw.push_str(&format!("< x-request-line-{i}: ok\r\n"));
+        }
+        raw.push_str(&format!(
+            "{{\"name\": \"ci\", \"api_key\": \"{}\"}}\r\n",
+            p.anthropic
+        ));
+        curl.output = clean::clean(raw.as_bytes());
+
+        let mut vault = command(
+            6,
+            "vault kv get -field=key secret/deploy",
+            dir,
+            50,
+            Some(51),
+        );
+        vault.output = clean::clean(
+            format!(
+                "-----BEGIN RSA PRIVATE KEY-----\r\n{}\r\nZm9vYmFyYmF6cXV4cXV1eA==\r\n\
+                 -----END RSA PRIVATE KEY-----\r\n",
+                p.key_line
+            )
+            .as_bytes(),
+        );
+
+        let mut nano = command(7, "nano config.yaml", dir, 60, Some(90));
+        nano.output = clean::clean(b"\x1b[?1049h\x1b[H\x1b[2Jdrawing\x1b[?1049l\r");
+        nano.files = vec![FileChange {
+            path: format!("{dir}/config.yaml"),
+            change: Change::Modified,
+            size_before: Some(120),
+            size_after: Some(260),
+            lines_added: Some(3),
+            lines_removed: Some(1),
+            diff: Some("diffs/14.diff".into()),
+            skipped: None,
+        }];
+        nano.diff = Some((
+            "diffs/14.diff".into(),
+            format!(
+                "--- a/home/user/deploy/config.yaml\n+++ b/home/user/deploy/config.yaml\n\
+                 @@ -1,2 +1,4 @@\n db_host: db1.lab\n-stripe_key: CHANGEME\n\
+                 +stripe_key: {}\n+maps:\n+  api_key: {}\n",
+                p.stripe, p.google
+            ),
+        ));
+
+        // What must survive: SHAs, UUIDs, hosts, IPs, emails.
+        let mut log = command(8, "git log -1 --format='%H %ae'", dir, 95, Some(95));
+        log.output = clean::clean(
+            b"3f2a9c1d2e8b74a6f9e0d1c2b3a4f5e6d7c8b9a0 user@example.com\r\n\
+              deploy id 550e8400-e29b-41d4-a716-446655440000 on 10.0.0.7\r\n",
+        );
+
+        Session {
+            id: "20261126-101500-rotate-keys".into(),
+            dir: PathBuf::from("/data/sessions/20261126-101500-rotate-keys"),
+            meta: Meta {
+                title: "rotate keys".into(),
+                cwd: dir.into(),
+                ..meta(true)
+            },
+            entries: vec![
+                Entry::Command(export),
+                Entry::Command(clone),
+                Entry::Command(mysql),
+                Entry::Note {
+                    at: at(25),
+                    text: format!("old slack bot token was {}", p.slack),
+                },
+                Entry::Command(creds),
+                Entry::Command(curl),
+                Entry::Command(vault),
+                Entry::Command(nano),
+                Entry::Command(log),
+            ],
+            warnings: Vec::new(),
+            redaction: Redaction::Off,
+        }
+    }
+
+    #[test]
+    fn report_with_planted_secrets_is_redacted() {
+        let p = planted();
+        let mut session = leaky(&p);
+        crate::report::redact(&mut session, Redactor::default());
+        let md = render(&session, UtcOffset::UTC);
+        for secret in p.all() {
+            // Any 8 characters of it would be a leak.
+            for start in 0..=secret.len() - 8 {
+                let part = &secret[start..start + 8];
+                assert!(!md.contains(part), "leaked {part:?} of {secret:?}:\n{md}");
+            }
+        }
+        for kept in [
+            "3f2a9c1d2e8b74a6f9e0d1c2b3a4f5e6d7c8b9a0",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "user@example.com",
+            "10.0.0.7",
+            "git.example.com",
+            "https://user:",
+            "db1.lab",
+        ] {
+            assert!(md.contains(kept), "{kept} should be kept:\n{md}");
+        }
+        insta::assert_snapshot!(md);
+    }
+
+    #[test]
+    fn report_says_when_it_is_not_redacted() {
+        let p = planted();
+        let session = leaky(&p);
+        let md = render(&session, UtcOffset::UTC);
+        assert!(md.contains("> **Not redacted** (`--no-redact`)."), "{md}");
+        assert!(md.contains(&p.github), "--no-redact must keep everything");
+        assert_eq!(
+            session.redaction.summary(),
+            "bbx: not redacted (--no-redact): check the report before sharing"
+        );
+    }
+
+    #[test]
+    fn redaction_summary_and_pii_scope() {
+        let p = planted();
+        let mut session = leaky(&p);
+        crate::report::redact(&mut session, Redactor::new(Scope::SecretsAndPii));
+        let md = render(&session, UtcOffset::UTC);
+        assert!(
+            md.contains("Emails and IPv4 addresses are redacted too."),
+            "{md}"
+        );
+        assert!(
+            !md.contains("user@example.com") && !md.contains("10.0.0.7"),
+            "{md}"
+        );
+        assert!(md.contains("db1.lab"), "host names are kept: {md}");
+        assert!(session.redaction.summary().starts_with("bbx: redacted "));
+
+        let mut clean_session = sample();
+        crate::report::redact(&mut clean_session, Redactor::default());
+        assert_eq!(clean_session.redaction, nothing_found());
+        assert_eq!(
+            clean_session.redaction.summary(),
+            "bbx: no secrets found to redact"
+        );
     }
 
     #[test]
