@@ -771,3 +771,135 @@ mod tests {
         assert!(f.compare(&before).is_none());
     }
 }
+
+#[cfg(test)]
+mod prop_tests {
+    //! Property tests, see docs/testing-properties.md.
+    use super::*;
+    use proptest::prelude::*;
+
+    /// An ordinary path segment: never sensitive on its own.
+    fn plain() -> impl Strategy<Value = String> {
+        "[a-z]{1,6}".prop_filter("not sensitive", |s| !sensitive_name(Path::new(s)))
+    }
+
+    /// What glues segments together: `/`, `//` or `/./`.
+    fn glue() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(vec!["/", "//", "/./", "///"])
+    }
+
+    /// Joins segments with random glue, optionally adding `x/..` pairs.
+    fn assemble(
+        absolute: bool,
+        segments: Vec<String>,
+        glues: &[&'static str],
+        dotdot: bool,
+    ) -> String {
+        let mut out = String::from(if absolute { "/" } else { "./" });
+        for (i, seg) in segments.iter().enumerate() {
+            if i > 0 {
+                out.push_str(glues[i % glues.len()]);
+            }
+            out.push_str(seg);
+            if dotdot && i % 2 == 0 && i + 1 < segments.len() {
+                out.push_str("/x/..");
+            }
+        }
+        out
+    }
+
+    fn sensitive_leaf() -> impl Strategy<Value = String> {
+        prop_oneof![
+            ("(id_|\\.env|ID_)", "[a-z]{0,6}").prop_map(|(p, s)| format!("{p}{s}")),
+            (
+                "[a-z]{0,6}",
+                prop::sample::select(vec![
+                    "_key", ".key", ".pem", ".p12", ".pfx", ".kdbx", ".PEM"
+                ])
+            )
+                .prop_map(|(s, e)| format!("{s}{e}")),
+            prop::sample::select(vec![".netrc", ".pgpass", ".NETRC"]).prop_map(String::from),
+            (
+                "[a-z]{0,4}",
+                prop::sample::select(vec!["secret", "Password", "passwd", "TOKEN", "credential"]),
+                "[a-z.]{0,4}"
+            )
+                .prop_map(|(a, w, b)| format!("{a}{w}{b}")),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn files_in_sensitive_folders_are_sensitive(
+            before in prop::collection::vec(plain(), 0..3),
+            folder in prop::sample::select(vec![".ssh", ".gnupg", ".password-store", ".aws", ".kube"]),
+            inside in prop::collection::vec(plain(), 1..3),
+            absolute in any::<bool>(),
+            glues in prop::collection::vec(glue(), 1..4),
+            dotdot in any::<bool>(),
+        ) {
+            let mut segments = before;
+            segments.push(folder.to_string());
+            segments.extend(inside);
+            let path = assemble(absolute, segments, &glues, dotdot);
+            prop_assert!(sensitive_name(Path::new(&path)), "{path}");
+            prop_assert!(is_sensitive(Path::new(&path)), "{path}");
+        }
+
+        #[test]
+        fn sensitive_file_names_are_sensitive_anywhere(
+            dirs in prop::collection::vec(plain(), 0..4),
+            leaf in sensitive_leaf(),
+            absolute in any::<bool>(),
+            glues in prop::collection::vec(glue(), 1..4),
+            dotdot in any::<bool>(),
+            trailing in prop::sample::select(vec!["", "/", "/.", "//"]),
+        ) {
+            let mut segments = dirs;
+            segments.push(leaf);
+            let path = assemble(absolute, segments, &glues, dotdot) + trailing;
+            prop_assert!(sensitive_name(Path::new(&path)), "{path}");
+        }
+
+        #[test]
+        fn candidates_never_panic_and_stay_bounded(
+            cmd in prop_oneof![
+                ".{0,80}",
+                "[a-z0-9 /~.$`'\"\\\\<>&|;(){}*?#=\n-]{0,120}",
+            ],
+        ) {
+            let out = candidates(&cmd, Path::new("/w"), Some(Path::new("/h")));
+            prop_assert!(out.len() <= MAX_CANDIDATES);
+            let unique: HashSet<_> = out.iter().collect();
+            prop_assert_eq!(unique.len(), out.len());
+            prop_assert!(out.iter().all(|p| p.is_absolute()));
+            let _ = candidates(&cmd, Path::new("/w"), None);
+        }
+
+        #[test]
+        fn candidates_never_panic_on_arbitrary_text(cmd in any::<String>()) {
+            let _ = candidates(&cmd, Path::new("/"), Some(Path::new("/h")));
+        }
+    }
+
+    #[test]
+    fn etc_shadow_is_sensitive_however_it_is_spelled() {
+        if !Path::new("/etc/shadow").exists() {
+            return;
+        }
+        for path in [
+            "/etc/shadow",
+            "//etc//shadow",
+            "/etc/./shadow",
+            "/etc/../etc/shadow",
+            "/tmp/../etc/shadow",
+            "/etc/ssh/../shadow",
+            "/etc/shadow/",
+            "/etc/gshadow-",
+        ] {
+            assert!(is_sensitive(Path::new(path)), "{path}");
+        }
+    }
+}

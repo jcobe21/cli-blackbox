@@ -249,15 +249,15 @@ pub struct EventsRead {
 /// Reads a session's events following the compatibility rules of the schema:
 /// unknown event types are skipped and an incomplete last line is tolerated.
 pub fn read_events(path: &Path) -> Result<EventsRead> {
-    let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let mut read = EventsRead::default();
-    let mut lines = text.split('\n').enumerate().peekable();
+    let mut lines = bytes.split(|&b| b == b'\n').enumerate().peekable();
     while let Some((index, line)) = lines.next() {
         if line.is_empty() {
             continue;
         }
         let is_last = lines.peek().is_none();
-        match serde_json::from_str::<Event>(line) {
+        match serde_json::from_slice::<Event>(line) {
             Ok(event) => read.events.push(event),
             Err(_) if is_unknown_type(line) => read.unknown += 1,
             // No trailing newline: the writer died before finishing this line.
@@ -268,8 +268,8 @@ pub fn read_events(path: &Path) -> Result<EventsRead> {
     Ok(read)
 }
 
-fn is_unknown_type(line: &str) -> bool {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+fn is_unknown_type(line: &[u8]) -> bool {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(line) else {
         return false;
     };
     match value.get("type").and_then(|t| t.as_str()) {
@@ -595,5 +595,234 @@ mod tests {
     fn listing_a_missing_dir_is_empty() {
         let dir = tempfile::tempdir().unwrap();
         assert!(list_sessions(&dir.path().join("nope")).unwrap().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod prop_tests {
+    //! Property tests, see docs/testing-properties.md.
+    use super::*;
+    use proptest::prelude::*;
+
+    fn timestamp() -> impl Strategy<Value = Timestamp> {
+        // 1970 .. ~2096, with sub-second digits finer than microseconds.
+        (0i128..4_000_000_000_000_000_000).prop_map(|nanos| {
+            Timestamp::from_datetime(
+                OffsetDateTime::from_unix_timestamp_nanos(nanos)
+                    .unwrap_or(OffsetDateTime::UNIX_EPOCH),
+            )
+        })
+    }
+
+    fn text() -> impl Strategy<Value = String> {
+        prop_oneof![".{0,16}", "[a-zñé€😀 \\\\\"\n\t;]{0,12}"]
+    }
+
+    fn file_change() -> impl Strategy<Value = FileChange> {
+        (
+            text(),
+            prop::sample::select(vec![Change::Created, Change::Modified, Change::Deleted]),
+            prop::option::of(any::<u64>()),
+            prop::option::of(any::<u64>()),
+            prop::option::of(text()),
+            prop::option::of(prop::sample::select(vec![
+                Skip::Binary,
+                Skip::TooLarge,
+                Skip::Unreadable,
+                Skip::Sensitive,
+                Skip::Deleted,
+                Skip::NotAFile,
+            ])),
+        )
+            .prop_map(|(path, change, sb, sa, diff, skipped)| FileChange {
+                path,
+                change,
+                size_before: sb,
+                size_after: sa,
+                lines_added: sb,
+                lines_removed: sa,
+                diff,
+                skipped,
+            })
+    }
+
+    fn kind() -> impl Strategy<Value = EventKind> {
+        prop_oneof![
+            (text(), text(), text(), text()).prop_map(|(title, shell, cwd, bbx_version)| {
+                EventKind::SessionStart {
+                    title,
+                    shell,
+                    cwd,
+                    bbx_version,
+                }
+            }),
+            (text(), text(), timestamp(), any::<u64>()).prop_map(
+                |(cmd, cwd, started_at, output_offset)| EventKind::CommandStart {
+                    cmd,
+                    cwd,
+                    started_at,
+                    output_offset
+                }
+            ),
+            (
+                (any::<u64>(), text(), text(), timestamp(), timestamp()),
+                prop::option::of(any::<i32>()),
+                (any::<u64>(), any::<u64>()),
+                prop::collection::vec(file_change(), 0..3),
+            )
+                .prop_map(
+                    |(
+                        (start_seq, cmd, cwd, started_at, ended_at),
+                        exit_code,
+                        (offset, len),
+                        files,
+                    )| {
+                        EventKind::Command {
+                            start_seq,
+                            cmd,
+                            cwd,
+                            started_at,
+                            ended_at,
+                            exit_code,
+                            output: OutputRange { offset, len },
+                            files,
+                        }
+                    }
+                ),
+            text().prop_map(|text| EventKind::Note { text }),
+            (text(), text(), any::<u64>()).prop_map(|(original_path, stored_as, size_bytes)| {
+                EventKind::Attachment {
+                    original_path,
+                    stored_as,
+                    size_bytes,
+                }
+            }),
+            prop::option::of(any::<i32>())
+                .prop_map(|exit_code| EventKind::SessionEnd { exit_code }),
+            (text(), text()).prop_map(|(detail, raw)| EventKind::MarkerError { detail, raw }),
+        ]
+    }
+
+    /// Writes `kinds` through the real EventLog and returns the file's bytes.
+    fn write_log(kinds: &[(Timestamp, EventKind)]) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(EVENTS_FILE);
+        let mut log = EventLog::create(&path).unwrap();
+        for (ts, kind) in kinds {
+            log.append_at(*ts, kind.clone()).unwrap();
+        }
+        fs::read(path).unwrap()
+    }
+
+    #[test]
+    fn cut_inside_a_multibyte_character_is_a_truncated_last_line() {
+        // Found by proptest: read_to_string failed on the invalid UTF-8 that
+        // a crash in the middle of "¡" leaves, instead of tolerating the line.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(EVENTS_FILE);
+        let mut log = EventLog::create(&path).unwrap();
+        log.append(EventKind::Note { text: "ok".into() }).unwrap();
+        log.append(EventKind::Note { text: "¡".into() }).unwrap();
+        let mut bytes = fs::read(&path).unwrap();
+        let cut = bytes.iter().rposition(|&b| b == 0xc2).unwrap() + 1;
+        bytes.truncate(cut);
+        fs::write(&path, bytes).unwrap();
+        let read = read_events(&path).unwrap();
+        assert_eq!(read.events.len(), 1);
+        assert!(read.truncated);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn events_round_trip_through_serde(ts in timestamp(), kind in kind(), seq in any::<u64>()) {
+            let event = Event { schema_version: SCHEMA_VERSION, seq, ts, kind };
+            let json = serde_json::to_string(&event).unwrap();
+            prop_assert!(!json.contains('\n'));
+            let back: Event = serde_json::from_str(&json).unwrap();
+            prop_assert_eq!(back, event);
+        }
+
+        #[test]
+        fn timestamps_keep_microsecond_precision(ts in timestamp()) {
+            let json = serde_json::to_string(&ts).unwrap();
+            let back: Timestamp = serde_json::from_str(&json).unwrap();
+            prop_assert_eq!(back, ts);
+            prop_assert_eq!(ts.datetime().nanosecond() % 1000, 0);
+        }
+
+    }
+
+    proptest! {
+        // Every cut of every case rewrites a file, so fewer cases.
+        #![proptest_config(ProptestConfig::with_cases(24))]
+
+        #[test]
+        fn truncation_at_every_byte_keeps_complete_events(
+            items in prop::collection::vec((timestamp(), kind()), 1..5),
+        ) {
+            let bytes = write_log(&items);
+            let all = {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join(EVENTS_FILE);
+                fs::write(&path, &bytes).unwrap();
+                read_events(&path).unwrap().events
+            };
+            prop_assert_eq!(all.len(), items.len());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(EVENTS_FILE);
+            for cut in 0..=bytes.len() {
+                fs::write(&path, &bytes[..cut]).unwrap();
+                let read = read_events(&path);
+                prop_assert!(read.is_ok(), "cut at {}: {:?}", cut, read.err());
+                let read = read.unwrap();
+                prop_assert_eq!(&read.events[..], &all[..read.events.len()]);
+                // Everything terminated by a newline must have been read.
+                let newlines = bytes[..cut].iter().filter(|b| **b == b'\n').count();
+                prop_assert!(read.events.len() >= newlines, "cut {}", cut);
+            }
+        }
+
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn unknown_types_and_fields_are_ignored(
+            items in prop::collection::vec((timestamp(), kind()), 1..5),
+            extra in "[a-z]{1,8}",
+            kind_name in "[a-z_]{1,12}",
+        ) {
+            prop_assume!(!KNOWN_TYPES.contains(&kind_name.as_str()));
+            let bytes = write_log(&items);
+            let text = String::from_utf8(bytes).unwrap();
+            let mut out = String::new();
+            let mut unknown = 0;
+            for line in text.lines() {
+                let mut value: serde_json::Value = serde_json::from_str(line).unwrap();
+                let obj = value.as_object_mut().unwrap();
+                if !obj.contains_key(&extra) {
+                    obj.insert(format!("x_{extra}"), serde_json::json!({"nested": [1, 2]}));
+                }
+                out.push_str(&value.to_string());
+                out.push('\n');
+                // A future event type between the known ones.
+                out.push_str(&format!(
+                    "{{\"schema_version\":1,\"seq\":99,\"ts\":\"2026-01-01T00:00:00.000000Z\",\"type\":\"{kind_name}\",\"a\":1}}\n"
+                ));
+                unknown += 1;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(EVENTS_FILE);
+            fs::write(&path, out).unwrap();
+            let read = read_events(&path).unwrap();
+            prop_assert_eq!(read.unknown, unknown);
+            prop_assert!(!read.truncated);
+            let kinds: Vec<&EventKind> = read.events.iter().map(|e| &e.kind).collect();
+            let expected: Vec<&EventKind> = items.iter().map(|(_, k)| k).collect();
+            prop_assert_eq!(kinds, expected);
+        }
     }
 }
