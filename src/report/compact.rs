@@ -307,3 +307,92 @@ mod tests {
         assert!(!is_problem("Complete!"));
     }
 }
+
+#[cfg(test)]
+mod prop_tests {
+    //! Property tests, see docs/testing-properties.md.
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Letters-only, so no two lines are "similar" and none collapse.
+    fn unique_word(mut n: usize) -> String {
+        let mut s = String::new();
+        loop {
+            s.push((b'a' + (n % 26) as u8) as char);
+            n /= 26;
+            if n == 0 {
+                return s;
+            }
+        }
+    }
+
+    fn any_lines() -> impl Strategy<Value = Vec<String>> {
+        // A small vocabulary makes runs of similar lines, blanks and problem
+        // lines (with and without quotes) common.
+        let words = [
+            "",
+            "ok",
+            "ok 1",
+            "ok 22",
+            "64 bytes seq=7",
+            "[ 9%] built",
+            "[10%] built",
+            "error: boom",
+            "cannot stat 'a'",
+            "cannot stat 'b'",
+            "Warning x",
+            "'q' \"r\"",
+            "done",
+        ];
+        prop::collection::vec(prop::sample::select(words.to_vec()), 0..200)
+            .prop_map(|v| v.into_iter().map(String::from).collect())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn never_panics_and_stays_within_budget(lines in any_lines(), failed in any::<bool>()) {
+            let out = compact(&lines, failed);
+            let tail = if failed { TAIL_FAILED } else { TAIL };
+            // Kept lines, plus at most one marker line per gap.
+            let kept = HEAD + tail + 3 * MAX_PROBLEMS;
+            prop_assert!(out.len() <= SHOW_ALL_UP_TO.max(2 * kept + 1), "{} lines", out.len());
+            prop_assert!(out.len() <= lines.len().max(1) + 1);
+        }
+
+        #[test]
+        fn first_and_last_lines_are_kept(lines in any_lines(), failed in any::<bool>()) {
+            let out = compact(&lines, failed);
+            prop_assert_eq!(out.first(), lines.first());
+            prop_assert_eq!(out.last(), lines.last());
+        }
+
+        #[test]
+        fn short_output_is_unchanged(n in 0usize..=SHOW_ALL_UP_TO) {
+            let lines: Vec<String> = (0..n).map(unique_word).collect();
+            prop_assert_eq!(compact(&lines, false), lines);
+        }
+
+        #[test]
+        fn problem_lines_within_budget_are_kept(
+            total in 60usize..300,
+            problems in prop::collection::btree_set(0usize..300, 0..=MAX_PROBLEMS),
+            failed in any::<bool>(),
+        ) {
+            let lines: Vec<String> = (0..total)
+                .map(|i| {
+                    if problems.contains(&i) {
+                        format!("error {}", unique_word(i))
+                    } else {
+                        unique_word(i)
+                    }
+                })
+                .collect();
+            let out = compact(&lines, failed);
+            for line in lines.iter().filter(|l| l.starts_with("error ")) {
+                prop_assert!(out.contains(line), "lost {line:?}");
+            }
+        }
+    }
+}
