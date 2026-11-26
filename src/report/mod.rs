@@ -301,12 +301,19 @@ impl OutputFile {
             return Ok(clean::clean(&self.read(offset, len)?));
         }
         let tail_len = MAX_CLEAN_BYTES - PART_HEAD_BYTES;
-        let head = clean::clean(&self.read(offset, PART_HEAD_BYTES)?);
-        let tail = clean::clean(&self.read(offset + len - tail_len, tail_len)?);
+        // Both parts are cut at line breaks, so no token is cut in two at
+        // the gap: half a token is no longer recognised by redaction.
+        let head_raw = self.read(offset, PART_HEAD_BYTES)?;
+        let head_raw = whole_lines_from_start(&head_raw);
+        let tail_raw = self.read(offset + len - tail_len, tail_len)?;
+        let tail_raw = whole_lines_to_end(&tail_raw);
+        let skipped = len - (head_raw.len() + tail_raw.len()) as u64;
+        let head = clean::clean(head_raw);
+        let tail = clean::clean(tail_raw);
         let mut lines = head.lines;
         lines.push(format!(
             "[… {} MiB of output not read for the report …]",
-            (len - MAX_CLEAN_BYTES).div_ceil(1024 * 1024)
+            skipped.div_ceil(1024 * 1024)
         ));
         lines.extend(tail.lines);
         Ok(CleanOutput {
@@ -326,5 +333,35 @@ impl OutputFile {
             .read_to_end(&mut buf)
             .context("reading output.raw")?;
         Ok(buf)
+    }
+}
+
+/// The start of `bytes` up to and including its last line break; nothing if
+/// it has none (one huge line is left out rather than cut).
+fn whole_lines_from_start(bytes: &[u8]) -> &[u8] {
+    match bytes.iter().rposition(|&b| b == b'\n') {
+        Some(i) => &bytes[..=i],
+        None => &[],
+    }
+}
+
+/// The end of `bytes` after its first line break; nothing if it has none.
+fn whole_lines_to_end(bytes: &[u8]) -> &[u8] {
+    match bytes.iter().position(|&b| b == b'\n') {
+        Some(i) => &bytes[i + 1..],
+        None => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn part_reads_keep_whole_lines() {
+        assert_eq!(whole_lines_from_start(b"a\nb\npart"), b"a\nb\n");
+        assert_eq!(whole_lines_from_start(b"no break"), b"");
+        assert_eq!(whole_lines_to_end(b"part\nb\nc"), b"b\nc");
+        assert_eq!(whole_lines_to_end(b"no break"), b"");
     }
 }
