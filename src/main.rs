@@ -2,51 +2,115 @@ mod cli;
 mod files;
 mod parser;
 mod recorder;
+mod remove;
 mod report;
 mod store;
 mod view;
 
-use anyhow::{bail, Context};
-use clap::Parser;
+use std::io::{IsTerminal, Write};
+
+use anyhow::{bail, Result};
+use clap::{CommandFactory, Parser};
 use time::UtcOffset;
 
-use cli::{Cli, Command};
+use cli::{Cli, ColorChoice, Command};
 
-fn main() -> anyhow::Result<()> {
+/// Colour only on a terminal and when `NO_COLOR` (no-color.org) is unset or
+/// empty, unless the user forced it either way.
+fn use_color(choice: ColorChoice) -> bool {
+    match choice {
+        ColorChoice::Always => true,
+        ColorChoice::Never => false,
+        ColorChoice::Auto => {
+            std::io::stdout().is_terminal()
+                && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        }
+    }
+}
+
+/// A reader that stops early (`bbx show last | head`, quitting `less`) closes
+/// the pipe; Rust ignores SIGPIPE, so the next write fails with EPIPE. That
+/// is the reader's choice, not an error worth an `Error:` line and status 1.
+fn ignore_closed_pipe(result: Result<()>) -> Result<()> {
+    match result {
+        Err(err)
+            if err.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+            }) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+fn main() -> Result<()> {
     let cli = Cli::parse();
     let name = match cli.command {
         Command::Start { title, track_files } => {
             let code = recorder::start(&title, track_files)?;
             std::process::exit(code);
         }
-        Command::List => {
-            // Read while still single-threaded (see `time` docs on soundness).
-            let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+        Command::List { json } => {
             let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
-            view::list(&mut std::io::stdout().lock(), &sessions, local)?;
-            return Ok(());
+            let printed = if json {
+                view::list_json(&mut std::io::stdout().lock(), &sessions)
+            } else {
+                // Read while still single-threaded (see `time` docs on soundness).
+                let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+                view::list(&mut std::io::stdout().lock(), &sessions, local)
+            };
+            return ignore_closed_pipe(printed);
         }
         Command::Note { .. } => "note",
         Command::Attach { .. } => "attach",
-        Command::Show { .. } => "show",
+        Command::Show {
+            id,
+            output,
+            failed,
+            cmd,
+            color,
+        } => {
+            let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+            let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
+            let session = store::resolve_session(&sessions, &id)?;
+            // Lenient: a damaged session should still show what it can.
+            let loaded = report::load_with(&session, true)?;
+            let mut out = std::io::stdout().lock();
+            let printed = match cmd {
+                Some(n) => view::show_command(&mut out, &loaded, n),
+                None => {
+                    let opts = view::ShowOptions {
+                        output,
+                        failed,
+                        color: use_color(color),
+                    };
+                    view::show(&mut out, &loaded, opts, local)
+                }
+            };
+            return ignore_closed_pipe(printed);
+        }
+        Command::Rm { ids, yes } => {
+            remove::remove(&store::sessions_dir(&store::data_dir()?), &ids, yes)?;
+            return Ok(());
+        }
+        Command::Completions { shell } => {
+            let mut command = Cli::command();
+            // clap_complete panics when its writer fails (full disk, closed
+            // pipe), so render into memory and do the fallible write here.
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut command, "bbx", &mut script);
+            return ignore_closed_pipe(std::io::stdout().write_all(&script).map_err(Into::into));
+        }
         Command::Report { id, llm } => {
             if llm.is_some() {
                 bail!("`--llm` is not implemented yet; `bbx report {id}` writes the report without it");
             }
             let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
             let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
-            // Ids start with a date, so `last` can't be one.
-            let session = if id == "last" {
-                sessions
-                    .into_iter()
-                    .last()
-                    .context("no sessions yet; `bbx start \"<title>\"` records one")?
-            } else {
-                sessions
-                    .into_iter()
-                    .find(|s| s.id == id)
-                    .with_context(|| format!("no session `{id}`; `bbx list` shows the ids"))?
-            };
+            let session = store::resolve_session(&sessions, &id)?;
             let path = report::write(&session, local)?;
             eprintln!("bbx: report written to {}", path.display());
             return Ok(());

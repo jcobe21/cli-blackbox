@@ -9,7 +9,16 @@ fn bbx() -> Command {
 
 #[test]
 fn help_lists_all_subcommands() {
-    for sub in ["start", "note", "attach", "list", "show", "report"] {
+    for sub in [
+        "start",
+        "note",
+        "attach",
+        "list",
+        "show",
+        "rm",
+        "completions",
+        "report",
+    ] {
         bbx()
             .arg("--help")
             .assert()
@@ -55,7 +64,7 @@ fn missing_subcommand_is_an_error() {
 #[test]
 fn stubbed_subcommand_fails_clearly() {
     bbx()
-        .args(["show", "x"])
+        .args(["note", "x"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("not implemented yet"));
@@ -138,4 +147,273 @@ fn list_still_shows_a_damaged_session() {
         .success()
         .stdout(predicate::str::contains("20261019-100000-broken"))
         .stdout(predicate::str::contains("meta.json unreadable"));
+}
+
+/// Writes a small finished session (`ls` ok, `false` failed) into the
+/// sessions dir under `data` and returns its directory.
+fn fixture(data: &std::path::Path, id: &str, title: &str) -> std::path::PathBuf {
+    let dir = data.join("sessions").join(id);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("meta.json"),
+        format!(
+            r#"{{"schema_version":1,"title":"{title}","host":"h","user":"u","shell":"/bin/bash","cwd":"/w","started_at":"2026-10-22T14:00:00.000000Z","ended_at":"2026-10-22T14:01:00.000000Z"}}"#
+        ),
+    )
+    .unwrap();
+    let ev = |seq: u64, ts: &str, rest: &str| {
+        format!(r#"{{"schema_version":1,"seq":{seq},"ts":"2026-10-22T14:00:{ts}.000000Z",{rest}}}"#)
+    };
+    let lines = [
+        ev(
+            0,
+            "00",
+            r#""type":"session_start","title":"t","shell":"/bin/bash","cwd":"/w","bbx_version":"0.1.0""#,
+        ),
+        ev(
+            1,
+            "05",
+            r#""type":"command_start","cmd":"ls","cwd":"/w","started_at":"2026-10-22T14:00:05.000000Z","output_offset":0"#,
+        ),
+        ev(
+            2,
+            "06",
+            r#""type":"command","start_seq":1,"cmd":"ls","cwd":"/w","started_at":"2026-10-22T14:00:05.000000Z","ended_at":"2026-10-22T14:00:06.000000Z","exit_code":0,"output":{"offset":0,"len":6}"#,
+        ),
+        ev(
+            3,
+            "10",
+            r#""type":"command_start","cmd":"false","cwd":"/w","started_at":"2026-10-22T14:00:10.000000Z","output_offset":6"#,
+        ),
+        ev(
+            4,
+            "11",
+            r#""type":"command","start_seq":3,"cmd":"false","cwd":"/w","started_at":"2026-10-22T14:00:10.000000Z","ended_at":"2026-10-22T14:00:11.000000Z","exit_code":1,"output":{"offset":6,"len":10}"#,
+        ),
+        ev(5, "59", r#""type":"session_end","exit_code":0"#),
+    ];
+    std::fs::write(dir.join("events.jsonl"), lines.join("\n") + "\n").unwrap();
+    std::fs::write(dir.join("output.raw"), "a.txt\nboom: bad\n").unwrap();
+    dir
+}
+
+#[test]
+fn show_prints_the_timeline_without_colour_when_piped() {
+    let data = tempfile::tempdir().unwrap();
+    fixture(data.path(), "20261022-140000-demo", "Demo");
+    bbx()
+        .args(["show", "20261022-14"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Demo"))
+        .stdout(predicate::str::contains("✗ 1"))
+        .stdout(predicate::str::contains("bbx report 20261022-140000-demo"))
+        .stdout(predicate::str::contains("\x1b[").not());
+    bbx()
+        .args(["show", "last", "--failed", "--color", "always"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("boom: bad"))
+        .stdout(predicate::str::contains("\x1b["));
+}
+
+#[test]
+fn show_cmd_prints_one_commands_output() {
+    let data = tempfile::tempdir().unwrap();
+    fixture(data.path(), "20261022-140000-demo", "Demo");
+    bbx()
+        .args(["show", "last", "--cmd", "2"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stdout("boom: bad\n");
+    bbx()
+        .args(["show", "last", "--cmd", "7"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no command 7"));
+}
+
+#[test]
+fn show_survives_a_session_without_meta_or_end() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture(data.path(), "20261022-140000-demo", "Demo");
+    std::fs::remove_file(dir.join("meta.json")).unwrap();
+    let events = std::fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    let cut = events.lines().take(3).collect::<Vec<_>>().join("\n");
+    std::fs::write(dir.join("events.jsonl"), cut + "\n{\"schema_ver").unwrap();
+    bbx()
+        .args(["show", "last"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("meta.json"))
+        .stdout(predicate::str::contains("ls"));
+}
+
+#[test]
+fn prefix_lookup_and_ambiguity() {
+    let data = tempfile::tempdir().unwrap();
+    fixture(data.path(), "20261022-140000-a", "A");
+    fixture(data.path(), "20261022-150000-b", "B");
+    bbx()
+        .args(["show", "20261022-15"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("bbx report 20261022-150000-b"));
+    bbx()
+        .args(["show", "20261022"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("matches 2 sessions"));
+}
+
+#[test]
+fn rm_yes_deletes_the_session() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture(data.path(), "20261022-140000-demo", "Demo");
+    bbx()
+        .args(["rm", "--yes", "20261022-14"])
+        .env("BBX_DATA_DIR", data.path())
+        .env_remove("BBX_SESSION_ID")
+        .assert()
+        .success();
+    assert!(!dir.exists());
+    assert!(data.path().join("sessions").exists());
+}
+
+#[test]
+fn rm_without_yes_and_without_a_terminal_refuses() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture(data.path(), "20261022-140000-demo", "Demo");
+    bbx()
+        .args(["rm", "last"])
+        .env("BBX_DATA_DIR", data.path())
+        .write_stdin("y\n")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--yes"));
+    assert!(dir.exists());
+}
+
+#[test]
+fn rm_refuses_paths_outside_the_sessions_dir() {
+    let data = tempfile::tempdir().unwrap();
+    fixture(data.path(), "20261022-140000-demo", "Demo");
+    let outside = tempfile::tempdir().unwrap();
+    for target in [
+        outside.path().to_str().unwrap(),
+        "../..",
+        "..",
+        "/",
+        "20261022-140000-demo/../..",
+    ] {
+        bbx()
+            .args(["rm", "--yes", target])
+            .env("BBX_DATA_DIR", data.path())
+            .assert()
+            .failure();
+    }
+    assert!(outside.path().exists());
+    assert!(data.path().join("sessions/20261022-140000-demo").exists());
+}
+
+#[test]
+fn rm_refuses_the_session_being_recorded() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture(data.path(), "20261022-140000-demo", "Demo");
+    bbx()
+        .args(["rm", "--yes", "last"])
+        .env("BBX_DATA_DIR", data.path())
+        .env("BBX_SESSION_ID", "20261022-140000-demo")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("recording"));
+    assert!(dir.exists());
+}
+
+#[test]
+fn completions_are_printed_for_every_shell() {
+    for shell in ["bash", "zsh", "fish", "elvish", "powershell"] {
+        bbx()
+            .args(["completions", shell])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("bbx"));
+    }
+    bbx().args(["completions", "tcsh"]).assert().failure();
+}
+
+#[test]
+fn completions_report_a_write_error_instead_of_panicking() {
+    let full = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_bbx"))
+        .args(["completions", "bash"])
+        .stdout(full)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
+#[test]
+fn list_json_has_stable_fields() {
+    let data = tempfile::tempdir().unwrap();
+    fixture(data.path(), "20261022-140000-demo", "Demo");
+    let out = bbx()
+        .args(["list", "--json"])
+        .env("BBX_DATA_DIR", data.path())
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let first = &json[0];
+    assert_eq!(first["id"], "20261022-140000-demo");
+    assert_eq!(first["title"], "Demo");
+    assert_eq!(first["commands"], 2);
+    assert_eq!(first["duration_secs"], 60);
+    assert_eq!(first["started_at"], "2026-10-22T14:00:00.000000Z");
+}
+
+#[test]
+fn a_reader_that_stops_early_is_not_an_error() {
+    use std::io::Read;
+    use std::process::Stdio;
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture(data.path(), "20261022-140000-demo", "Demo");
+    // Far more than a pipe buffer, so `show --cmd 1` is still writing when
+    // we hang up. (`list --json` is small: that half only catches it if bbx
+    // is mid-write, but it can't fail spuriously.) Lines end in `\r\n` as
+    // a tty writes them; a bare `\n` keeps the column, and 20 000 of those
+    // make lines so long that cleaning takes minutes.
+    let big = "x".repeat(78) + "\r\n";
+    std::fs::write(dir.join("output.raw"), big.repeat(20_000)).unwrap();
+    let events = std::fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    let events = events.replace(r#""len":6"#, r#""len":1600000"#);
+    std::fs::write(dir.join("events.jsonl"), events).unwrap();
+    for args in [&["show", "last", "--cmd", "1"][..], &["list", "--json"][..]] {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_bbx"))
+            .args(args)
+            .env("BBX_DATA_DIR", data.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut first = [0u8; 1];
+        let mut stdout = child.stdout.take().unwrap();
+        let _ = stdout.read(&mut first);
+        drop(stdout);
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {stderr}");
+        assert!(!stderr.contains("Broken pipe"), "{args:?}: {stderr}");
+    }
 }

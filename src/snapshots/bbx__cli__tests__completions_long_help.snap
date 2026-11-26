@@ -1,0 +1,24 @@
+---
+source: src/cli.rs
+expression: "help(&[\"bbx\", \"completions\", \"--help\"])"
+---
+Print a shell completion script to standard output.
+
+Install it once, then restart the shell:
+  bash:        bbx completions bash > ~/.local/share/bash-completion/completions/bbx
+  zsh:         bbx completions zsh > ~/.zfunc/_bbx   (with ~/.zfunc in your fpath)
+  fish:        bbx completions fish > ~/.config/fish/completions/bbx.fish
+  elvish:      bbx completions elvish > ~/.config/elvish/lib/bbx.elv
+  powershell:  bbx completions powershell >> $PROFILE
+
+Usage: bbx completions <SHELL>
+
+Arguments:
+  <SHELL>
+          Shell to generate the script for
+          
+          [possible values: bash, elvish, fish, powershell, zsh]
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')

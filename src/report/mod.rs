@@ -100,9 +100,38 @@ pub fn write(session: &SessionDir, local: UtcOffset) -> Result<PathBuf> {
 
 /// Reads a session directory into a [`Session`].
 pub fn load(session: &SessionDir) -> Result<Session> {
-    let meta = Meta::read(&session.path)?;
+    load_with(session, false)
+}
+
+/// Like [`load`], but with `lenient` an unreadable `meta.json` is replaced by
+/// a placeholder (and a warning) instead of failing, so `bbx show` can still
+/// display what `events.jsonl` holds of a damaged session.
+pub fn load_with(session: &SessionDir, lenient: bool) -> Result<Session> {
     let read = store::read_events(&session.path.join(store::EVENTS_FILE))?;
     let mut warnings = Vec::new();
+    let meta = match Meta::read(&session.path) {
+        Ok(meta) => meta,
+        Err(err) if lenient => {
+            warnings.push(format!("`meta.json` could not be read ({err:#})."));
+            let first = read
+                .events
+                .first()
+                .map(|e| e.ts)
+                .unwrap_or_else(Timestamp::now);
+            Meta {
+                schema_version: store::SCHEMA_VERSION,
+                title: "(meta.json unreadable)".into(),
+                host: "?".into(),
+                user: "?".into(),
+                shell: "?".into(),
+                cwd: "?".into(),
+                started_at: first,
+                ended_at: None,
+                track_files: false,
+            }
+        }
+        Err(err) => return Err(err),
+    };
     if read.truncated {
         warnings.push(
             "The last line of `events.jsonl` was cut off: the recorder stopped while writing it."
@@ -188,13 +217,15 @@ pub fn load(session: &SessionDir) -> Result<Session> {
                     ),
                     // Never finished: its output runs to the next command or
                     // the end of the file (ADR 001).
+                    // A damaged log can put the offset past the end of
+                    // `output.raw`, hence the saturating subtraction.
                     None => {
                         let next = starts.iter().copied().find(|&s| s > *output_offset);
                         let end = next.unwrap_or(output.len);
                         (
                             None,
                             None,
-                            (*output_offset, end - output_offset),
+                            (*output_offset, end.saturating_sub(*output_offset)),
                             Vec::new(),
                         )
                     }
@@ -326,5 +357,43 @@ impl OutputFile {
             .read_to_end(&mut buf)
             .context("reading output.raw")?;
         Ok(buf)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session dir holding `events` (JSONL lines) and `output`, no meta.
+    fn session_with(events: &[&str], output: &str) -> (tempfile::TempDir, SessionDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("20261022-140000-d");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join(store::EVENTS_FILE), events.join("\n") + "\n").unwrap();
+        fs::write(path.join(store::OUTPUT_FILE), output).unwrap();
+        let session = SessionDir {
+            id: "20261022-140000-d".into(),
+            path,
+        };
+        (tmp, session)
+    }
+
+    #[test]
+    fn output_offsets_past_the_end_of_output_raw_do_not_panic() {
+        let (_tmp, session) = session_with(
+            &[
+                r#"{"schema_version":1,"seq":1,"ts":"2026-10-22T14:00:05Z","type":"command_start","cmd":"ls","cwd":"/w","started_at":"2026-10-22T14:00:05Z","output_offset":0}"#,
+                r#"{"schema_version":1,"seq":2,"ts":"2026-10-22T14:00:06Z","type":"command","start_seq":1,"cmd":"ls","cwd":"/w","started_at":"2026-10-22T14:00:05Z","ended_at":"2026-10-22T14:00:06Z","exit_code":0,"output":{"offset":99999,"len":18446744073709551615}}"#,
+                r#"{"schema_version":1,"seq":3,"ts":"2026-10-22T14:00:10Z","type":"command_start","cmd":"make","cwd":"/w","started_at":"2026-10-22T14:00:10Z","output_offset":5000}"#,
+            ],
+            "abc\n",
+        );
+        let loaded = load_with(&session, true).unwrap();
+        assert_eq!(loaded.entries.len(), 2);
+        for entry in &loaded.entries {
+            if let Entry::Command(c) = entry {
+                assert!(c.output.lines.is_empty(), "{c:?}");
+            }
+        }
     }
 }
