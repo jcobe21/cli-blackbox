@@ -1,0 +1,6 @@
+# ring (the TLS crypto used by ureq/rustls, ADR 007) has some C and assembly.
+# For the static musl build cc-rs looks for `x86_64-linux-musl-gcc`, which most
+# distributions don't ship; clang can target musl out of the box. A value
+# already set in the environment wins (cargo doesn't override it).
+[env]
+CC_x86_64_unknown_linux_musl = "clang"
