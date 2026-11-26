@@ -2,6 +2,7 @@ mod cli;
 mod files;
 mod parser;
 mod recorder;
+mod redact;
 mod report;
 mod store;
 mod view;
