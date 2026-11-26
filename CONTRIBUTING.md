@@ -72,6 +72,11 @@ By contributing you agree that your work is dual licensed under MIT OR
 Apache-2.0, as described in the [README](README.md#license), without any
 additional terms or conditions.
 
+New dependencies must use a license listed in [`deny.toml`](deny.toml); CI runs
+`cargo deny check` (licenses, RustSec advisories, sources). Keep
+[`about.toml`](about.toml) in sync: it generates the `THIRD-PARTY-LICENSES.md`
+shipped in every release archive.
+
 ## Code of conduct
 
 This project follows the

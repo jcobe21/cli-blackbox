@@ -35,14 +35,21 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cross@0.2.5
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
       - name: Build
         run: cross build --release --locked --target ${{ matrix.target }}
+      - name: Third-party licenses
+        # The binary is static: MIT/Apache/BSD require shipping the notices
+        # of everything linked into it (see about.toml, about.hbs).
+        run: cargo about generate --locked --fail about.hbs > THIRD-PARTY-LICENSES.md
       - name: Package
         run: |
           version="${GITHUB_REF_NAME#v}"
           name="bbx-${version}-${{ matrix.target }}"
           mkdir -p "dist/$name"
-          cp "target/${{ matrix.target }}/release/bbx" LICENSE-APACHE LICENSE-MIT README.md CHANGELOG.md "dist/$name/"
+          cp "target/${{ matrix.target }}/release/bbx" LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.md README.md CHANGELOG.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4
         with:
