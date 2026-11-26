@@ -1,6 +1,5 @@
 ---
 source: src/cli.rs
-assertion_line: 211
 expression: "help(&[\"bbx\", \"--help\"])"
 ---
 A flight recorder for technical terminal sessions.
@@ -13,8 +12,8 @@ Usage: bbx <COMMAND>
 
 Commands:
   start   Start a recorded shell session
-  note    Add a note to the running session [not implemented yet]
-  attach  Copy a file into the running session [not implemented yet]
+  note    Add a note to the running session
+  attach  Copy a file into the running session
   list    List recorded sessions
   show    Show the timeline of a session [not implemented yet]
   report  Write a readable Markdown report of a session
@@ -30,6 +29,8 @@ Options:
 Quick start:
   bbx start "api timeout test"    record a session; type `exit` to stop
   bbx start --track-files "fix"   ...and save the changes made to files
+  bbx note swapped the cable      inside a session: add a note
+  bbx attach scope.png            inside a session: keep a copy of a file
   bbx list                        see your recorded sessions
   bbx report <id>                 write report.md, a readable account
   bbx report last                 ...of the most recent session
@@ -39,10 +40,13 @@ Sessions are kept in ~/.local/share/cli-blackbox/sessions/<id>/:
   events.jsonl   one line per event (command started, finished, ...)
   output.raw     the terminal output exactly as you saw it
   diffs/         with --track-files: the changes made to files
+  attachments/   files added with `bbx attach`
   report.md      written by `bbx report`
 
 Environment:
-  BBX_DATA_DIR     keep sessions in $BBX_DATA_DIR/sessions/ instead
-  BBX_SESSION_ID   set inside a recording; bbx refuses to nest recordings
+  BBX_DATA_DIR         keep sessions in $BBX_DATA_DIR/sessions/ instead
+  BBX_SESSION_ID       set inside a recording; bbx refuses to nest recordings
+  BBX_SESSION_SOCKET   set inside a recording; where `bbx note` and
+                       `bbx attach` reach the recorder
 
-`note`, `attach` and `show` are planned and not implemented yet.
+`show` is planned and not implemented yet.

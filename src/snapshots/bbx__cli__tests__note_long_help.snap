@@ -1,0 +1,37 @@
+---
+source: src/cli.rs
+expression: "help(&[\"bbx\", \"note\", \"--help\"])"
+---
+Add a note to the running session.
+
+Run it inside a recorded shell to say what you just tried, saw or decided.
+The note goes into the timeline between the commands around it, and into
+the report. It prints nothing when it works.
+
+Quotes are optional: the words are joined with spaces. Quote the note if it
+has characters the shell would interpret (; | & > $ ! ' "). A note that
+starts with `-` goes after `--`. With `-` alone, the note is read from
+stdin (up to 64 KiB).
+
+Forgot to note something? `--session last` adds it to the most recent
+finished session, after its end.
+
+Usage: bbx note [OPTIONS] <TEXT>...
+
+Arguments:
+  <TEXT>...
+          The note; several words are joined with spaces. `-` reads it from stdin
+
+Options:
+      --session <ID>
+          Add it to a finished session instead: an id from `bbx list`, or `last`
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  bbx note restarted the db, now tests pass
+  bbx note "rebooted the board; error is gone"
+  bbx note -- -v made no difference
+  dmesg | tail -3 | bbx note -
+  bbx note --session last "root cause: loose cable"

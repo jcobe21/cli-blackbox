@@ -1,5 +1,7 @@
+mod annotate;
 mod cli;
 mod files;
+mod ipc;
 mod parser;
 mod recorder;
 mod report;
@@ -26,8 +28,13 @@ fn main() -> anyhow::Result<()> {
             view::list(&mut std::io::stdout().lock(), &sessions, local)?;
             return Ok(());
         }
-        Command::Note { .. } => "note",
-        Command::Attach { .. } => "attach",
+        Command::Note { text, session } => return annotate::note(&text, session.as_deref()),
+        Command::Attach {
+            path,
+            force,
+            max_size,
+            session,
+        } => return annotate::attach(&path, force, max_size, session.as_deref()),
         Command::Show { .. } => "show",
         Command::Report { id, llm } => {
             if llm.is_some() {

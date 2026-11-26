@@ -8,8 +8,8 @@ Usage: bbx <COMMAND>
 
 Commands:
   start   Start a recorded shell session
-  note    Add a note to the running session [not implemented yet]
-  attach  Copy a file into the running session [not implemented yet]
+  note    Add a note to the running session
+  attach  Copy a file into the running session
   list    List recorded sessions
   show    Show the timeline of a session [not implemented yet]
   report  Write a readable Markdown report of a session
