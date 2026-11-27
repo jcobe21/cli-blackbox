@@ -1259,6 +1259,84 @@ mod tests {
         assert!(script.contains("touch a"), "{script}");
     }
 
+    /// What "What failed" says after a failure, for each kind of next try.
+    #[test]
+    fn retry_linking_in_what_failed() {
+        let ended = |n: usize, cmd: &str, code: i32| {
+            let mut c = command(n, cmd, "/w", n as i64, Some(n as i64));
+            c.exit_code = Some(code);
+            c
+        };
+        let said = |commands: &[Command]| {
+            let refs: Vec<&Command> = commands.iter().collect();
+            let mut md = String::new();
+            what_failed(&mut md, &refs);
+            md
+        };
+
+        // The next try with the same program, within RETRY_WINDOW: linked
+        // with its result. `sudo` doesn't count as the program.
+        let md = said(&[
+            ended(1, "sudo dnf install vim", 1),
+            ended(2, "ls", 0),
+            ended(3, "dnf install vim", 0),
+        ]);
+        assert!(
+            md.contains("Tried again in **#3** (`dnf install vim`): it worked."),
+            "{md}"
+        );
+        // A retry that failed, was stopped or never finished says so.
+        for (retry, outcome) in [
+            (ended(2, "make", 2), "it ended with exit 2."),
+            (ended(2, "make", 130), "it ended with Ctrl-C (130)."),
+            (
+                command(2, "make", "/w", 2, None),
+                "it ended with never finished.",
+            ),
+        ] {
+            let md = said(&[ended(1, "make", 2), retry]);
+            let want = format!("Tried again in **#2** (`make`): {outcome}");
+            assert!(md.contains(&want), "{md}");
+        }
+        // Ctrl-C counts as something to try again too.
+        let md = said(&[ended(1, "ping host", 130), ended(2, "ping -c1 host", 0)]);
+        assert!(
+            md.contains("**#1**") && md.contains("Tried again in **#2**"),
+            "{md}"
+        );
+
+        // Exactly RETRY_WINDOW commands later is still a retry; one more is
+        // likely a new task, and then nothing is said.
+        let far = |gap: usize| {
+            let mut commands = vec![ended(1, "make", 2)];
+            commands.extend((2..1 + gap).map(|n| ended(n, "ls", 0)));
+            commands.push(ended(1 + gap, "make", 0));
+            said(&commands)
+        };
+        assert!(far(RETRY_WINDOW).contains("Tried again in **#6**"));
+        let md = far(RETRY_WINDOW + 1);
+        assert!(
+            !md.contains("Tried again") && !md.contains("not run again"),
+            "{md}"
+        );
+
+        // Never again: said plainly.
+        let md = said(&[ended(1, "make", 2), ended(2, "ls", 0)]);
+        assert!(md.contains("`make` was not run again."), "{md}");
+        // By program name only (known limit): a typo isn't linked to the
+        // corrected command, and another `git` subcommand is.
+        let md = said(&[ended(1, "gti status", 127), ended(2, "git status", 0)]);
+        assert!(md.contains("`gti` was not run again."), "{md}");
+        let md = said(&[ended(1, "git push", 1), ended(2, "git pull", 0)]);
+        assert!(md.contains("Tried again in **#2** (`git pull`)"), "{md}");
+        // Only later commands count; a success isn't listed at all.
+        let md = said(&[ended(1, "make", 0), ended(2, "make", 2)]);
+        assert!(
+            !md.contains("**#1**") && md.contains("`make` was not run again."),
+            "{md}"
+        );
+    }
+
     #[test]
     fn markdown_specials_are_escaped() {
         assert_eq!(code("ls"), "`ls`");
