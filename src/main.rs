@@ -1,3 +1,14 @@
+/// `eprintln!` that ignores a failed write. bbx's stderr lines are messages
+/// for the user; when stderr is closed or full (the terminal went away) the
+/// work must still be done and the exit status kept, where `eprintln!`
+/// would panic and exit 101 (QA-04).
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 mod annotate;
 mod cli;
 mod files;
@@ -133,8 +144,8 @@ fn main() -> Result<()> {
                 })
             });
             let (path, redaction) = report::write(&session, local, redactor)?;
-            eprintln!("{}", redaction.summary());
-            eprintln!("bbx: report written to {}", path.display());
+            say!("{}", redaction.summary());
+            say!("bbx: report written to {}", path.display());
             Ok(())
         }
     }

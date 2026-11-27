@@ -22,13 +22,14 @@ The report is made on this machine, without an LLM.
 
 Secrets are redacted: tokens and keys in known formats (GitHub, GitLab,
 Slack, Stripe, Google, AWS, OpenAI, Anthropic, npm, JWTs, private key
-blocks), passwords in URLs and command lines (mysql -p..., sshpass -p,
---password ...), values of password=, token=, secret=, api_key=,
-Authorization: headers and the like, and random-looking strings right
-after a word like key or token. Each is replaced with [REDACTED:<rule>],
-and the report says how many were replaced by which rule. Emails, IP
-addresses, host names, git hashes and UUIDs are kept. The rules can miss a
-secret with no known format or name: check the report before sharing.
+blocks), passwords in URLs, command lines (mysql -p..., sshpass -p,
+--password ...) and ~/.netrc, values of password=, token=, secret=,
+api_key=, Authorization: headers and the like, and random-looking
+strings right after a word like key or token. Each is replaced with
+[REDACTED:<rule>], and the report says how many were replaced by which
+rule. Emails, IP addresses, host names, git hashes and UUIDs are kept.
+The rules can miss a secret with no known format or name: check the
+report before sharing.
 
 Only report.md is redacted. events.jsonl, output.raw and diffs/ keep
 everything exactly as recorded, so nothing is lost; don't share those.

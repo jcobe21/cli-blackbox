@@ -239,9 +239,10 @@ const PASSWORD_KEY: &str =
 /// value (`"pass": "x"`).
 const BARE_PASS: &str = r#"\bpass\b["']?"#;
 /// End of a key name that holds a token or key: `token`, `GITHUB_TOKEN`,
-/// `client_secret`, `api_key`, `apiKey`, `x-api-key`, `SECRET_KEY`. It must
+/// `client_secret`, `api_key`, `apiKey`, `x-api-key`, `SECRET_KEY`,
+/// WireGuard's `PresharedKey`, kubeconfig's `client-key-data`. It must
 /// *end* the name, so `tokenizer`, `max_tokens` and `secretName` don't count.
-const SECRET_KEY: &str = r#"\b[A-Za-z0-9_.-]*(?:secret|token|(?:api|access|secret|private|signing|encryption|master|auth|account|client|app|license|service)[_.-]?key|apikey)\b["']?"#;
+const SECRET_KEY: &str = r#"\b[A-Za-z0-9_.-]*(?:secret|token|(?:api|access|secret|private|preshared|signing|encryption|master|auth|account|client|app|license|service)[_.-]?key|apikey|client-key-data)\b["']?"#;
 /// A looser secret-ish word for the entropy rule: `key`, `FOO_KEY`,
 /// `apiKey`, `session id`, `sig`. A prefix must end in `_ . -` or be
 /// camelCase, so `monkey`, `hotkey` and `keyboard` don't count.
@@ -408,6 +409,16 @@ fn specs() -> Vec<Spec> {
                 r"(?i)(?:^|[ \t])--?(?:[a-z0-9]+-)*(?:password|passwd|passphrase|pass|passin|passout|token|secret|api-?key|access-?key|secret-?key)(?:[ \t]+|=){FLAG_VALUE}"
             ),
             flag_value,
+        ),
+        // ~/.netrc: `machine <host>` (or `default`), then `login`/`account`
+        // pairs, then `password <value>`, on one line or several. Only at
+        // the start of a line, and the value must end the line or come
+        // before another netrc word, so prose like "machine learning
+        // password reset flow" is kept.
+        spec(
+            "netrc-password",
+            r"(?m)^[ \t]*(?:machine[ \t]+\S+|default)(?:[ \t]*\r?\n)?(?:[ \t]+(?:login|account)[ \t]+\S+(?:[ \t]*\r?\n)?)*[ \t]+password[ \t]+(?P<s>\S+)(?:[ \t]*\r?$|[ \t]+(?:login|account|machine|default|macdef)\b)",
+            is_value,
         ),
         spec(
             "password-assignment",
@@ -1008,6 +1019,48 @@ pub(crate) mod tests {
         redacts(
             "DB_PASS: hunter2",
             "DB_PASS: [REDACTED:password-assignment]",
+        );
+    }
+
+    /// Files people `cat` while debugging access problems (found in the
+    /// 2026-11-27 validation run).
+    #[test]
+    fn credential_files() {
+        // ~/.netrc, one line or one token per line; human-style passwords
+        // have no entropy to find them by.
+        redacts(
+            "machine api.example.com login user password correcthorse",
+            "machine api.example.com login user password [REDACTED:netrc-password]",
+        );
+        redacts(
+            "machine git.example.com\n  login deploy\n  password Tr0ub4dor\n",
+            "machine git.example.com\n  login deploy\n  password [REDACTED:netrc-password]\n",
+        );
+        redacts(
+            "machine h password p4ss account a",
+            "machine h password [REDACTED:netrc-password] account a",
+        );
+        redacts(
+            "default login anonymous password guest123",
+            "default login anonymous password [REDACTED:netrc-password]",
+        );
+        keeps("the machine asks for a password first");
+        keeps("machine learning password reset flow");
+        // WireGuard: the private and preshared keys are secrets, the public
+        // key isn't.
+        let b64 = "Zx8Qp2Lm4Vn7Rt1Ks9Wd3Zx8Qp2Lm4Vn7Rt1Ks9Wd3a=";
+        redacts(
+            &format!("PrivateKey = {b64}\nPresharedKey = {b64}\nPublicKey = {b64}"),
+            &format!(
+                "PrivateKey = [REDACTED:secret-assignment]\nPresharedKey = [REDACTED:secret-assignment]\nPublicKey = {b64}"
+            ),
+        );
+        // kubeconfig: client-key-data is a base64 private key.
+        redacts(
+            &format!("    client-key-data: {b64}\n    client-certificate-data: {b64}"),
+            &format!(
+                "    client-key-data: [REDACTED:secret-assignment]\n    client-certificate-data: {b64}"
+            ),
         );
     }
 

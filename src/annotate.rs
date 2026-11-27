@@ -57,7 +57,7 @@ pub fn note(words: &[String], session: Option<&str>) -> Result<()> {
         }
         Target::Finished(session) => {
             append_after(&session, EventKind::Note { text })?;
-            eprintln!("bbx: note added to session {}", session.id);
+            say!("bbx: note added to session {}", session.id);
         }
     }
     Ok(())
@@ -92,7 +92,7 @@ pub fn attach(path: &Path, force: bool, max_size: u64, session: Option<&str>) ->
                 let _ = fs::remove_file(&copy);
                 return Err(err);
             }
-            eprintln!(
+            say!(
                 "bbx: {} attached to session {} as {stored_as}",
                 source.display(),
                 session.id
@@ -172,7 +172,7 @@ fn append_after(session: &SessionDir, kind: EventKind) -> Result<u64> {
 fn read_stdin_note() -> Result<String> {
     let stdin = io::stdin();
     if stdin.is_terminal() {
-        eprintln!("bbx: type the note, then press Ctrl-D on an empty line");
+        say!("bbx: type the note, then press Ctrl-D on an empty line");
     }
     let mut bytes = Vec::new();
     stdin

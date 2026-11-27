@@ -105,7 +105,7 @@ session id.
 | `bbx attach <file>` | Copy a file into the session. |
 | `bbx list [--json]` | List recorded sessions. |
 | `bbx show <id\|last> [--output] [--failed] [--cmd N]` | Timeline of a session in the terminal; `--output` includes command output, `--failed` only failures, `--cmd N` one command. |
-| `bbx report <id\|last> [--no-redact]` | Markdown report; secrets are redacted unless `--no-redact`. `--llm ollama\|anthropic` for an optional LLM write-up (planned). |
+| `bbx report <id\|last> [--no-redact] [--redact-pii]` | Markdown report; secrets are redacted unless `--no-redact`, and `--redact-pii` also hides emails and IP addresses. `--llm ollama\|anthropic` for an optional LLM write-up (planned). |
 | `bbx rm <id\|last> [-y]` | Delete a session (asks first unless `-y`). |
 | `bbx completions <shell>` | Print shell completions. |
 
@@ -158,6 +158,8 @@ on top). The decisions behind it are written down:
 - [ADR 002: shell integration markers](docs/decisions/002-shell-integration-markers.md)
 - [ADR 003: file change tracking](docs/decisions/003-file-change-tracking.md)
 - [ADR 004: deterministic report](docs/decisions/004-deterministic-report.md)
+- [ADR 005: session IPC](docs/decisions/005-session-ipc.md)
+- [ADR 006: redaction](docs/decisions/006-redaction.md)
 
 More in [docs/features.md](docs/features.md) (what works today and known limits)
 and [docs/testing.md](docs/testing.md).

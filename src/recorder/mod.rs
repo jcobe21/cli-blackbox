@@ -133,9 +133,7 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
     let mut ipc = match start_ipc(&session, inputs.clone()) {
         Ok(server) => Some(server),
         Err(err) => {
-            eprintln!(
-                "bbx: warning: `bbx note` and `bbx attach` won't work in this session: {err:#}"
-            );
+            say!("bbx: warning: `bbx note` and `bbx attach` won't work in this session: {err:#}");
             None
         }
     };
@@ -162,12 +160,12 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
     let reader = pair.master.try_clone_reader()?;
     let writer = pair.master.take_writer()?;
 
-    eprintln!(
+    say!(
         "bbx: recording \"{title}\" (session {}). Type `exit` to stop.",
         session.id
     );
     if track_files {
-        eprintln!("bbx: also saving changes to files named in your commands (--track-files).");
+        say!("bbx: also saving changes to files named in your commands (--track-files).");
     }
     let raw_mode = terminal::RawMode::enable()?;
 
@@ -218,11 +216,11 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
     }
 
     if let Some(reason) = recording.files.as_ref().and_then(|f| f.stopped()) {
-        eprintln!("bbx: warning: {reason}");
+        say!("bbx: warning: {reason}");
     }
     match recording.first_error {
-        None => eprintln!("bbx: session saved to {}", session.path.display()),
-        Some(err) => eprintln!(
+        None => say!("bbx: session saved to {}", session.path.display()),
+        Some(err) => say!(
             "bbx: warning: the recording in {} may be incomplete: {err:#}",
             session.path.display()
         ),

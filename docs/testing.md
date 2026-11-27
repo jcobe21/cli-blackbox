@@ -95,6 +95,18 @@ pipe exists; the pipe is removed at the end.
 Stability: the full suite passed 10 times in a row, and 3 copies ran at the same
 time without failures (re-checked 2026-10-21 with file tracking).
 
+## QA and validation runs
+
+Scripted black-box runs of the real binary through a PTY, with their drivers in
+`scripts/qa/` (shared harness `ptydrv.py`; `BBX=target/debug/bbx` to test a debug
+build):
+
+- [2026-11-26 exploratory QA](qa/2026-11-26-exploratory.md): `t01`–`t14`.
+- [2026-11-27 validation](qa/2026-11-27-validation.md): `v01_claims.py` (each
+  documented claim), `v02_redaction.py` (false positives and negatives on a
+  realistic session), `v03_robust.py` (Ctrl-C, Ctrl-D, vi/less, big output,
+  `kill -9`, two sessions at once).
+
 ## Exploratory checks (2026-10-19)
 
 Scripted with Python's `pty` module against the real binary.
