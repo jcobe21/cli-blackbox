@@ -533,10 +533,13 @@ fn is_value(v: &str) -> bool {
     !(env_ref || template || mask || placeholder || keyword)
 }
 
-/// [`is_value`], and not a short number: `token: 3` and `secret=0` are
-/// counts and flags, not credentials.
+/// [`is_value`], not a short number and not only punctuation: `token: 3`
+/// and `secret=0` are counts and flags, `Unexpected token: ')'` is a parser
+/// error, not credentials.
 fn secret_value(v: &str) -> bool {
-    is_value(v) && !(v.len() < 8 && v.chars().all(|c| c.is_ascii_digit()))
+    is_value(v)
+        && !(v.len() < 8 && v.chars().all(|c| c.is_ascii_digit()))
+        && v.chars().any(char::is_alphanumeric)
 }
 
 /// The value after `--password`: not another option.
@@ -952,6 +955,8 @@ pub(crate) mod tests {
         keeps("password=$DB_PASS token=${GITHUB_TOKEN} secret=$(cat s.txt)");
         keeps("max_tokens=4096 tokenizer: bert-base-uncased bypass=1");
         keeps("token: 3\nsecret: true\npassword: null\npassword=\"\"");
+        // Parser errors quote the token they choked on.
+        keeps("SyntaxError: Unexpected token: ')'\nparse error: unexpected token: \"}\"");
         keeps("if password == other: and password != x");
         keeps("password_hash: x secretName: tls");
         keeps("PWD=/home/user OLDPWD=/tmp");
