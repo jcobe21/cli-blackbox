@@ -586,7 +586,7 @@ mod tests {
             std::os::unix::fs::symlink(&private, diffs.join("link.diff")).unwrap();
             rustix::fs::mkfifoat(
                 rustix::fs::CWD,
-                &diffs.join("fifo.diff"),
+                diffs.join("fifo.diff"),
                 rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
             )
             .unwrap();
@@ -597,7 +597,10 @@ mod tests {
             };
             assert!(c.diff.is_none(), "{rel}: {:?}", c.diff);
             assert!(
-                loaded.warnings.iter().any(|w| w.starts_with(&format!("`{rel}`"))),
+                loaded
+                    .warnings
+                    .iter()
+                    .any(|w| w.starts_with(&format!("`{rel}`"))),
                 "{rel}: {:?}",
                 loaded.warnings
             );

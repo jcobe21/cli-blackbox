@@ -373,7 +373,9 @@ fn specs() -> Vec<Spec> {
         // `db` is the database. Other programs use `-p` for ports and paths.
         spec(
             "cli-password",
-            format!(r"\b(?:mysql|mariadb|mysqldump|mysqladmin|mysqlcheck|mysqlimport|mysqlshow|mysqlpump|mysqlsh|mariadb-dump|mariadb-admin)\b[^\n;&|]*?[ \t]-p{FLAG_VALUE}"),
+            format!(
+                r"\b(?:mysql|mariadb|mysqldump|mysqladmin|mysqlcheck|mysqlimport|mysqlshow|mysqlpump|mysqlsh|mariadb-dump|mariadb-admin)\b[^\n;&|]*?[ \t]-p{FLAG_VALUE}"
+            ),
             is_value,
         ),
         spec(
@@ -383,7 +385,9 @@ fn specs() -> Vec<Spec> {
         ),
         spec(
             "cli-password",
-            format!(r"\b(?:docker|podman|buildah|skopeo|helm(?:[ \t]+registry)?)[ \t]+login\b[^\n;&|]*?[ \t]-p[ \t]*{FLAG_VALUE}"),
+            format!(
+                r"\b(?:docker|podman|buildah|skopeo|helm(?:[ \t]+registry)?)[ \t]+login\b[^\n;&|]*?[ \t]-p[ \t]*{FLAG_VALUE}"
+            ),
             is_value,
         ),
         spec(
@@ -400,7 +404,9 @@ fn specs() -> Vec<Spec> {
         // A following option (`--password --user x`) isn't a value.
         spec(
             "cli-password",
-            format!(r"(?i)(?:^|[ \t])--?(?:[a-z0-9]+-)*(?:password|passwd|passphrase|pass|passin|passout|token|secret|api-?key|access-?key|secret-?key)(?:[ \t]+|=){FLAG_VALUE}"),
+            format!(
+                r"(?i)(?:^|[ \t])--?(?:[a-z0-9]+-)*(?:password|passwd|passphrase|pass|passin|passout|token|secret|api-?key|access-?key|secret-?key)(?:[ \t]+|=){FLAG_VALUE}"
+            ),
             flag_value,
         ),
         spec(
@@ -999,7 +1005,10 @@ pub(crate) mod tests {
             r#"{"user": "me", "pass": "hunter2"}"#,
             r#"{"user": "me", "pass": "[REDACTED:password-assignment]"}"#,
         );
-        redacts("DB_PASS: hunter2", "DB_PASS: [REDACTED:password-assignment]");
+        redacts(
+            "DB_PASS: hunter2",
+            "DB_PASS: [REDACTED:password-assignment]",
+        );
     }
 
     #[test]

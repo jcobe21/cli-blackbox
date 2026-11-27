@@ -1135,7 +1135,10 @@ mod tests {
         crate::report::redact(&mut session, Redactor::default());
         let md = render(&session, UtcOffset::UTC);
         assert!(!md.contains(&p.github[..12]), "{md}");
-        assert!(md.contains("attachments/[REDACTED:github-token].txt"), "{md}");
+        assert!(
+            md.contains("attachments/[REDACTED:github-token].txt"),
+            "{md}"
+        );
     }
 
     #[test]
