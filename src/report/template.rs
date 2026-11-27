@@ -1382,3 +1382,33 @@ mod tests {
         assert!(md.starts_with("````text\n"));
     }
 }
+
+#[cfg(test)]
+mod prop_tests {
+    //! Property tests, see docs/testing-properties.md.
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// The parts are the line cut at single separator characters:
+        /// nothing is lost or invented, whatever the quotes.
+        #[test]
+        fn split_parts_cover_the_whole_line(cmd in "[a-z \"'\\\\;&|\n€]{0,40}") {
+            let parts = split_unquoted(&cmd);
+            let kept: usize = parts.iter().map(|p| p.len()).sum();
+            prop_assert_eq!(kept + parts.len() - 1, cmd.len());
+            for p in &parts {
+                prop_assert!(cmd.contains(p));
+            }
+        }
+
+        /// Whatever is inside single quotes is text, never a command.
+        #[test]
+        fn single_quoted_text_is_never_a_command(text in "[a-z \"\\\\;&|\n]{0,40}") {
+            let cmd = format!("echo '{text}'");
+            prop_assert_eq!(command_parts(&cmd).collect::<Vec<_>>(), ["echo"]);
+        }
+    }
+}
