@@ -394,5 +394,92 @@ mod prop_tests {
                 prop_assert!(out.contains(line), "lost {line:?}");
             }
         }
+
+        /// Problem lines of any shape among any noise (similar runs, blanks):
+        /// each one is shown, or (inside a run of look-alikes, which keeps
+        /// its first and last line, ADR 004) a line similar to it is.
+        #[test]
+        fn every_problem_line_is_kept_or_has_a_look_alike_kept(
+            noise in prop::collection::vec(noise_line(), 0..300),
+            problems in prop::collection::vec(
+                (problem_line(), any::<prop::sample::Index>()),
+                0..=MAX_PROBLEMS,
+            ),
+            failed in any::<bool>(),
+        ) {
+            let mut lines = noise;
+            for (line, at) in &problems {
+                let at = at.index(lines.len() + 1);
+                lines.insert(at, line.clone());
+            }
+            let out = compact(&lines, failed);
+            for (line, _) in &problems {
+                let key = similarity_key(line);
+                prop_assert!(
+                    out.contains(line) || out.iter().any(|o| similarity_key(o) == key),
+                    "lost {:?}", line
+                );
+            }
+        }
+
+        /// Past MAX_PROBLEMS, the first ones are the ones kept: the root
+        /// cause is usually the first error.
+        #[test]
+        fn the_first_problem_lines_are_kept(
+            total in 100usize..400,
+            problems in prop::collection::btree_set(0usize..400, MAX_PROBLEMS + 1..3 * MAX_PROBLEMS),
+            failed in any::<bool>(),
+        ) {
+            let lines: Vec<String> = (0..total)
+                .map(|i| {
+                    if problems.contains(&i) {
+                        format!("Error: {}", unique_word(i))
+                    } else {
+                        unique_word(i)
+                    }
+                })
+                .collect();
+            let out = compact(&lines, failed);
+            for line in lines.iter().filter(|l| l.starts_with("Error: ")).take(MAX_PROBLEMS) {
+                prop_assert!(out.contains(line), "lost {line:?}");
+            }
+        }
+    }
+
+    /// Output that is no problem: progress, counters, blanks, words.
+    fn noise_line() -> impl Strategy<Value = String> {
+        prop_oneof![
+            prop::sample::select(vec![
+                "",
+                "ok",
+                "64 bytes seq=7",
+                "64 bytes seq=8",
+                "[ 9%] built",
+                "[10%] built",
+                "Submodule path 'a': checked out 'b'",
+                "done",
+            ])
+            .prop_map(String::from),
+            "[a-z0-9 '\"%]{0,20}",
+        ]
+        .prop_filter("not a problem line", |l| !is_problem(l))
+    }
+
+    /// A line holding a problem word, in any case, with anything around it.
+    fn problem_line() -> impl Strategy<Value = String> {
+        (
+            "[a-z0-9 ':]{0,12}",
+            prop::sample::select(PROBLEM_WORDS.to_vec()),
+            any::<bool>(),
+            "[a-z0-9 '\":/.]{0,12}",
+        )
+            .prop_map(|(before, word, upper, after)| {
+                let word = if upper {
+                    word.to_uppercase()
+                } else {
+                    word.to_string()
+                };
+                format!("{before}{word}{after}")
+            })
     }
 }
