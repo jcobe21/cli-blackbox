@@ -583,6 +583,22 @@ pub fn has_ended(session: &SessionDir) -> bool {
         .unwrap_or(false)
 }
 
+/// True while someone holds the lock on the session's `events.jsonl`: its
+/// recorder, for the whole recording (see [`EventLog::create`]), or a
+/// `bbx note --session` adding to it right now. Unlike [`has_ended`], this
+/// tells a live recording from a killed one.
+pub fn is_locked(session: &SessionDir) -> bool {
+    use rustix::fs::{flock, FlockOperation};
+    let Ok(file) = File::open(session.path.join(EVENTS_FILE)) else {
+        return false;
+    };
+    // A shared lock is enough to see an exclusive one; it goes with `file`.
+    matches!(
+        flock(&file, FlockOperation::NonBlockingLockShared),
+        Err(rustix::io::Errno::WOULDBLOCK)
+    )
+}
+
 /// The session `id` names in `sessions_dir`: a full id, `last` or a unique
 /// prefix, by the same rule as everywhere else ([`resolve_session`]).
 pub fn find_session(sessions_dir: &Path, id: &str) -> Result<SessionDir> {
