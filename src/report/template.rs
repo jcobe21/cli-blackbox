@@ -90,10 +90,10 @@ pub fn render(session: &Session, local: UtcOffset) -> String {
 
 fn header(md: &mut String, session: &Session, local: UtcOffset) {
     let meta = &session.meta;
-    let start = meta.started_at.datetime().to_offset(local);
+    let start = meta.started_at.at_offset(local);
     let when = match meta.ended_at {
         Some(end) => {
-            let end_local = end.datetime().to_offset(local);
+            let end_local = end.at_offset(local);
             let end_text = if end_local.date() == start.date() {
                 fmt(end_local, TIME)
             } else {
@@ -603,7 +603,7 @@ fn fmt(dt: time::OffsetDateTime, format: &[BorrowedFormatItem<'_>]) -> String {
 }
 
 fn clock(ts: Timestamp, local: UtcOffset) -> String {
-    fmt(ts.datetime().to_offset(local), TIME)
+    fmt(ts.at_offset(local), TIME)
 }
 
 fn took(c: &Command) -> String {
@@ -935,6 +935,36 @@ mod tests {
         assert_eq!(actions("rm a; rm b"), ["removed"]);
         assert_eq!(actions("make 2>&1 | tee log"), Vec::<&str>::new());
         assert_eq!(actions("sudo dnf install vim"), Vec::<&str>::new());
+    }
+
+    /// Found by proptest: a damaged log with a date at the very end of the
+    /// calendar made `to_offset` panic while rendering it in local time.
+    #[test]
+    fn dates_at_the_edge_of_the_calendar_do_not_panic() {
+        let edge: Timestamp = serde_json::from_str(r#""9999-12-31T23:59:59Z""#).unwrap();
+        let mut c = command(1, "make", "/w", 0, Some(0));
+        c.started_at = edge;
+        c.ended_at = Some(edge);
+        let mut session = Session {
+            id: "20261021-160000-edge".into(),
+            dir: PathBuf::from("/data/sessions/20261021-160000-edge"),
+            meta: meta(false),
+            entries: vec![
+                Entry::Command(c),
+                Entry::Note {
+                    at: edge,
+                    text: "n".into(),
+                },
+            ],
+            warnings: Vec::new(),
+            redaction: nothing_found(),
+        };
+        session.meta.started_at = edge;
+        session.meta.ended_at = Some(edge);
+        let east = UtcOffset::from_hms(2, 0, 0).unwrap();
+        assert!(render(&session, east).contains("23:59:59"));
+        let mut out = Vec::new();
+        crate::view::show(&mut out, &session, Default::default(), east).unwrap();
     }
 
     #[test]

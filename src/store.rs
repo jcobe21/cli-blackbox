@@ -56,6 +56,13 @@ impl Timestamp {
     pub fn datetime(self) -> OffsetDateTime {
         self.0
     }
+
+    /// This instant in the `local` offset, for display. One so close to
+    /// year 0 or 9999 that `local` would leave the calendar (only a damaged
+    /// log holds such a date) is shown in UTC instead of panicking.
+    pub fn at_offset(self, local: UtcOffset) -> OffsetDateTime {
+        self.0.checked_to_offset(local).unwrap_or(self.0)
+    }
 }
 
 impl Serialize for Timestamp {
@@ -74,7 +81,11 @@ impl<'de> Deserialize<'de> for Timestamp {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
         let dt = OffsetDateTime::parse(&text, &Rfc3339).map_err(serde::de::Error::custom)?;
-        Ok(Self::from_datetime(dt))
+        // `9999-12-31T23:59:59-01:00` is a valid text but year 10000 in UTC.
+        let utc = dt
+            .checked_to_offset(UtcOffset::UTC)
+            .ok_or_else(|| serde::de::Error::custom("timestamp outside years 0 to 9999 in UTC"))?;
+        Ok(Self::from_datetime(utc))
     }
 }
 
@@ -608,6 +619,41 @@ mod tests {
     fn timestamp_is_written_in_utc() {
         let json = serde_json::to_string(&ts(datetime!(2026-10-16 20:00:00 +2))).unwrap();
         assert_eq!(json, r#""2026-10-16T18:00:00.000000Z""#);
+    }
+
+    #[test]
+    fn timestamps_outside_the_calendar_are_an_error_not_a_panic() {
+        // Found by proptest: `9999-12-31T23:59:59-01:00` is year 10000 in
+        // UTC, and converting it panicked inside `read_events`.
+        // (Year -1 exists for `time`, so the other end can't overflow.)
+        let late = r#""9999-12-31T23:59:59-01:00""#;
+        assert!(serde_json::from_str::<Timestamp>(late).is_err());
+        assert!(serde_json::from_str::<Timestamp>(r#""0000-01-01T00:00:00+23:59""#).is_ok());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(EVENTS_FILE);
+        let line = |seq: u64, ts: &str| {
+            format!(r#"{{"schema_version":1,"seq":{seq},"ts":"{ts}","type":"note","text":"n"}}"#)
+        };
+        let bad = line(1, "9999-12-31T23:59:59-01:00");
+        fs::write(
+            &path,
+            [
+                line(0, "2026-10-16T18:00:00Z"),
+                bad,
+                line(2, "2026-10-16T18:00:01Z"),
+            ]
+            .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        assert!(read_events(&path).is_err());
+        // The last instants there are are fine, and shown in UTC where the
+        // local time would leave the calendar.
+        let edge: Timestamp = serde_json::from_str(r#""9999-12-31T23:59:59Z""#).unwrap();
+        let east = UtcOffset::from_hms(2, 0, 0).unwrap();
+        assert_eq!(edge.at_offset(east), edge.datetime());
+        let now = Timestamp::now();
+        assert_eq!(now.at_offset(east), now.datetime().to_offset(east));
     }
 
     #[test]

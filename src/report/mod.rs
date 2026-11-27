@@ -654,3 +654,328 @@ mod tests {
         assert!(red.findings.is_empty(), "{}", red.findings);
     }
 }
+
+#[cfg(test)]
+mod prop_tests {
+    //! Property tests, see docs/testing-properties.md: whatever a session
+    //! folder holds, reading it, `bbx show`, `bbx list` and `bbx report`
+    //! give an answer or an error, never a panic.
+    use super::*;
+    use crate::view::{self, ShowOptions};
+    use proptest::prelude::*;
+    use serde_json::{json, Map, Value};
+
+    fn timestamp() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            12 => (0i64..4_000_000_000, 0u32..1_000_000_000).prop_map(|(s, n)| {
+                let dt = time::OffsetDateTime::from_unix_timestamp(s).unwrap();
+                let dt = dt.replace_nanosecond(n).unwrap();
+                Value::from(dt.format(&time::format_description::well_known::Rfc3339).unwrap())
+            }),
+            1 => prop::sample::select(vec![
+                // The edges of the calendar (bad dates are in `wrong`).
+                "9999-12-31T23:59:59.999999Z",
+                "9999-12-31T23:59:59+23:59",
+                "0000-01-01T00:00:00+23:59",
+                "0000-01-01T00:00:00Z",
+                "1970-01-01T00:00:00Z",
+                "2026-10-22T14:00:00+02:00",
+            ])
+            .prop_map(Value::from),
+        ]
+    }
+
+    /// A `u64`: mostly small (so offsets and `start_seq` point at things),
+    /// sometimes huge, so sums like `offset + len` would overflow.
+    fn number() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            4 => (0u64..16).prop_map(Value::from),
+            2 => (0u64..2048).prop_map(Value::from),
+            1 => prop::sample::select(vec![
+                u64::MAX,
+                u64::MAX - 1,
+                i64::MAX as u64,
+                u32::MAX as u64,
+                9_007_199_254_740_993,
+                MAX_CLEAN_BYTES + 1,
+            ])
+            .prop_map(Value::from),
+            1 => any::<u64>().prop_map(Value::from),
+        ]
+    }
+
+    /// An exit code: the usual ones, or any `i32`.
+    fn code() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            3 => prop::sample::select(vec![0, 1, 2, 127, 130, 137]).prop_map(Value::from),
+            1 => any::<i32>().prop_map(Value::from),
+            1 => Just(Value::Null),
+        ]
+    }
+
+    fn text() -> impl Strategy<Value = Value> {
+        prop_oneof![
+            ".{0,12}",
+            prop::sample::select(vec![
+                "exit",
+                "exit 3",
+                "ls",
+                "cd /tmp && rm -r x",
+                "echo \"a; rm b\"",
+                "nano a.txt",
+                "sudo",
+                "",
+                "/home/user",
+            ])
+            .prop_map(String::from),
+        ]
+        .prop_map(Value::from)
+    }
+
+    /// A value of the wrong type or out of range for whatever field it
+    /// replaces; `None` removes the field.
+    fn wrong() -> impl Strategy<Value = Option<Value>> {
+        prop_oneof![
+            Just(None),
+            prop::sample::select(vec![
+                Value::Null,
+                json!(true),
+                json!("1"),
+                json!([1, "a"]),
+                json!({"offset": 0}),
+                json!(-1),
+                json!(i64::MIN),
+                json!(u64::MAX),
+                json!(1e300),
+                json!(0.5),
+                json!("not a date"),
+                json!("9999-12-31T23:59:59-01:00"),
+            ])
+            .prop_map(Some),
+            number().prop_map(Some),
+        ]
+    }
+
+    fn file_change() -> impl Strategy<Value = Value> {
+        (
+            text(),
+            prop::sample::select(vec!["created", "modified", "deleted", "renamed"]),
+            (number(), number()),
+            // Never a real file outside the session: the report reads it.
+            prop::sample::select(vec![
+                Value::Null,
+                json!("diffs/1.diff"),
+                json!("diffs/missing.diff"),
+                json!(""),
+                json!("../no-such-bbx-file"),
+            ]),
+            prop::sample::select(vec![Value::Null, json!("binary"), json!("sensitive")]),
+        )
+            .prop_map(|(path, change, (before, after), diff, skipped)| {
+                json!({
+                    "path": path, "change": change, "size_before": before,
+                    "size_after": after, "lines_added": before, "lines_removed": after,
+                    "diff": diff, "skipped": skipped,
+                })
+            })
+    }
+
+    /// One event of any type with well-typed fields; with `damaged`, one
+    /// to three fields are then replaced by wrong values or removed.
+    fn event(damaged: bool) -> impl Strategy<Value = Value> {
+        let common = (Just(json!(1)), number(), timestamp());
+        let fields = (
+            (text(), text(), timestamp(), timestamp()),
+            (number(), number(), number(), number()),
+            code(),
+            prop::collection::vec(file_change(), 0..3),
+        );
+        let kind = prop::sample::select(vec![
+            "session_start",
+            "command_start",
+            "command_start",
+            "command",
+            "command",
+            "note",
+            "attachment",
+            "session_end",
+            "marker_error",
+            "from_the_future",
+        ]);
+        let names = prop::sample::select(vec![
+            "seq",
+            "ts",
+            "type",
+            "schema_version",
+            "cmd",
+            "output_offset",
+            "start_seq",
+            "exit_code",
+            "output",
+            "files",
+            "text",
+            "ended_at",
+        ]);
+        (
+            common,
+            kind,
+            fields,
+            prop::collection::vec((names, wrong()), if damaged { 1..4 } else { 0..1 }),
+        )
+            .prop_map(|((version, seq, ts), kind, fields, damage)| {
+                let ((a, b, t1, t2), (n1, n2, n3, n4), code, files) = fields;
+                let mut e = Map::new();
+                e.insert("schema_version".into(), version);
+                e.insert("seq".into(), seq);
+                e.insert("ts".into(), ts);
+                e.insert("type".into(), json!(kind));
+                let body = match kind {
+                    "session_start" => {
+                        json!({"title": a, "shell": b, "cwd": "/w", "bbx_version": "0.1.0"})
+                    }
+                    "command_start" => {
+                        json!({"cmd": a, "cwd": b, "started_at": t1, "output_offset": n1})
+                    }
+                    "command" => json!({
+                        "start_seq": n2, "cmd": a, "cwd": b, "started_at": t1, "ended_at": t2,
+                        "exit_code": code, "output": {"offset": n3, "len": n4}, "files": files,
+                    }),
+                    "note" => json!({"text": a}),
+                    "attachment" => json!({"original_path": a, "stored_as": b, "size_bytes": n1}),
+                    "session_end" => json!({"exit_code": code}),
+                    "marker_error" => json!({"detail": a, "raw": b}),
+                    _ => json!({"anything": a}),
+                };
+                if let Value::Object(body) = body {
+                    e.extend(body);
+                }
+                for (name, value) in damage {
+                    match value {
+                        Some(v) => e.insert(name.into(), v),
+                        None => e.remove(name),
+                    };
+                }
+                Value::Object(e)
+            })
+    }
+
+    /// A bad line of `events.jsonl`: an event with damaged fields, one cut
+    /// short anywhere, or junk.
+    fn bad_line() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![
+            3 => event(true).prop_map(|e| e.to_string().into_bytes()),
+            2 => (event(false), any::<prop::sample::Index>()).prop_map(|(e, cut)| {
+                let bytes = e.to_string().into_bytes();
+                let at = cut.index(bytes.len() + 1);
+                bytes[..at].to_vec()
+            }),
+            1 => prop::collection::vec(any::<u8>(), 0..40),
+            1 => prop::sample::select(vec!["{}", "[]", "null", "1", "\"x\"", "{\"type\":1}"])
+                .prop_map(|s| s.as_bytes().to_vec()),
+        ]
+    }
+
+    /// Good events with 0 to 2 bad lines put in anywhere: a log with many
+    /// bad lines is refused before anything interesting happens.
+    fn lines() -> impl Strategy<Value = Vec<Vec<u8>>> {
+        (
+            prop::collection::vec(event(false), 0..14),
+            prop::collection::vec((bad_line(), any::<prop::sample::Index>()), 0..3),
+        )
+            .prop_map(|(good, bad)| {
+                let mut lines: Vec<Vec<u8>> =
+                    good.iter().map(|e| e.to_string().into_bytes()).collect();
+                for (line, at) in bad {
+                    let at = at.index(lines.len() + 1);
+                    lines.insert(at, line);
+                }
+                lines
+            })
+    }
+
+    fn meta() -> impl Strategy<Value = Option<Vec<u8>>> {
+        prop_oneof![
+            Just(None),
+            Just(Some(b"{not json".to_vec())),
+            (timestamp(), prop::option::of(timestamp()), any::<bool>()).prop_map(
+                |(start, end, track)| {
+                    let mut m = json!({
+                        "schema_version": 1, "title": "t", "host": "h", "user": "user",
+                        "shell": "/bin/bash", "cwd": "/home/user", "started_at": start,
+                        "track_files": track,
+                    });
+                    if let Some(end) = end {
+                        m["ended_at"] = end;
+                    }
+                    Some(m.to_string().into_bytes())
+                }
+            ),
+        ]
+    }
+
+    fn output() -> impl Strategy<Value = Vec<u8>> {
+        prop_oneof![
+            prop::collection::vec(any::<u8>(), 0..600),
+            "[ -~\r\n\x1b]{0,600}".prop_map(String::into_bytes),
+        ]
+    }
+
+    fn local() -> impl Strategy<Value = UtcOffset> {
+        prop::sample::select(vec![(0, 0, 0), (2, 0, 0), (23, 59, 59), (-23, -59, -59)])
+            .prop_map(|(h, m, s)| UtcOffset::from_hms(h, m, s).unwrap())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn any_session_folder_reads_shows_and_reports_without_panicking(
+            lines in lines(),
+            newline_at_end in any::<bool>(),
+            meta in meta(),
+            output in prop::option::of(output()),
+            local in local(),
+        ) {
+            let tmp = tempfile::tempdir().unwrap();
+            let sessions = tmp.path().join("sessions");
+            let path = sessions.join("20261022-140000-p");
+            fs::create_dir_all(path.join("diffs")).unwrap();
+            fs::write(path.join("diffs/1.diff"), "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n").unwrap();
+            let mut events = lines.join(&b'\n');
+            if newline_at_end {
+                events.push(b'\n');
+            }
+            fs::write(path.join(store::EVENTS_FILE), &events).unwrap();
+            if let Some(meta) = meta {
+                fs::write(path.join(store::META_FILE), meta).unwrap();
+            }
+            if let Some(output) = output {
+                fs::write(path.join(store::OUTPUT_FILE), output).unwrap();
+            }
+            let session = SessionDir { id: "20261022-140000-p".into(), path };
+
+            let _ = store::read_events(&session.path.join(store::EVENTS_FILE));
+            let _ = store::has_ended(&session);
+            let mut out = Vec::new();
+            let listed = store::list_sessions(&sessions).unwrap();
+            view::list(&mut out, &listed, local).unwrap();
+            let _ = view::list_json(&mut out, &listed);
+            for lenient in [false, true] {
+                let Ok(mut loaded) = load_with(&session, lenient) else {
+                    continue;
+                };
+                for (output, failed) in [(false, false), (true, false), (false, true)] {
+                    let opts = ShowOptions { output, failed, color: true };
+                    view::show(&mut out, &loaded, opts, local).unwrap();
+                }
+                for n in 0..3 {
+                    let _ = view::show_command(&mut out, &loaded, n);
+                }
+                let plain = template::render(&loaded, local);
+                redact(&mut loaded, Redactor::new(Scope::SecretsAndPii));
+                let redacted = template::render(&loaded, local);
+                prop_assert!(!plain.is_empty() && !redacted.is_empty());
+            }
+        }
+    }
+}
