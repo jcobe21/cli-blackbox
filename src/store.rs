@@ -799,6 +799,28 @@ mod tests {
         assert!(resolve_session(&s, "20261022-14").is_err());
     }
 
+    /// `last` is the session started last, also among ids of one second.
+    #[test]
+    #[ignore = "known bug: ids sort as text, so `<base>-10` comes before `<base>-9` \
+                and `last` picks the 9th of 10 sessions started in the same second \
+                with the same title (and between titles in one second, the slug \
+                decides); needs a sort on the start time, not a test change"]
+    fn last_is_the_latest_of_many_in_one_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = datetime!(2026-10-19 09:05:07 +2);
+        let ids: Vec<String> = (0..10)
+            .map(|_| create_session_dir(dir.path(), "same", start).unwrap().id)
+            .collect();
+        assert_eq!(ids[9], "20261019-090507-same-10");
+        assert_eq!(find_session(dir.path(), "last").unwrap().id, ids[9]);
+        let listed: Vec<String> = list_sessions(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(listed, ids, "oldest first");
+    }
+
     #[test]
     fn delete_removes_only_real_session_dirs() {
         let root = tempfile::tempdir().unwrap();
@@ -1069,6 +1091,76 @@ mod prop_tests {
             prop_assert_eq!(ts.datetime().nanosecond() % 1000, 0);
         }
 
+    }
+
+    /// Ids from a small alphabet, so prefixes, `-2` suffixes and ties with
+    /// other ids are common. Sorted and unique, as `list_sessions` gives them.
+    fn session_ids() -> impl Strategy<Value = Vec<SessionDir>> {
+        let id = (
+            prop::sample::select(vec!["20261021", "20261022"]),
+            prop::sample::select(vec!["140000", "140001", "150000"]),
+            prop::sample::select(vec!["a", "ab", "b"]),
+            prop::sample::select(vec!["", "-2", "-3"]),
+        )
+            .prop_map(|(d, t, slug, n)| format!("{d}-{t}-{slug}{n}"));
+        prop::collection::btree_set(id, 0..12).prop_map(|ids| {
+            ids.into_iter()
+                .map(|id| SessionDir {
+                    path: PathBuf::from(&id),
+                    id,
+                })
+                .collect()
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn session_queries_resolve_by_one_rule(
+            sessions in session_ids(),
+            pick in any::<prop::sample::Index>(),
+            cut in 0usize..30,
+        ) {
+            let ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+            // `last` is the newest; an empty list is an error.
+            match resolve_session(&sessions, "last") {
+                Ok(s) => prop_assert_eq!(Some(&s.id.as_str()), ids.last()),
+                Err(_) => prop_assert!(ids.is_empty()),
+            }
+            // Every full id names itself, even when it starts other ids.
+            for id in &ids {
+                prop_assert_eq!(&resolve_session(&sessions, id).unwrap().id, id);
+            }
+            // Any start of an id: the exact one, else the only one starting
+            // with it, else an error that says how many matched.
+            if ids.is_empty() {
+                return Ok(());
+            }
+            let id = ids[pick.index(ids.len())];
+            let query = &id[..cut.min(id.len())];
+            let starting: Vec<&&str> = ids.iter().filter(|i| i.starts_with(query)).collect();
+            match resolve_session(&sessions, query) {
+                Ok(s) => {
+                    prop_assert!(!query.is_empty());
+                    prop_assert!(
+                        s.id == query || (starting.len() == 1 && s.id == *starting[0]),
+                        "{query:?} gave {}", s.id
+                    );
+                }
+                Err(err) => {
+                    let err = err.to_string();
+                    prop_assert!(!ids.contains(&query));
+                    if query.is_empty() {
+                        prop_assert!(err.contains("no session"), "{err}");
+                    } else {
+                        prop_assert!(starting.len() > 1, "{query:?}: {err}");
+                        let count = format!("matches {} sessions", starting.len());
+                        prop_assert!(err.contains(&count), "{err}");
+                    }
+                }
+            }
+        }
     }
 
     proptest! {
