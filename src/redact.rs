@@ -230,10 +230,14 @@ impl Rule {
 }
 
 /// End of a key name that holds a password: `password`, `DB_PASSWORD`,
-/// `dbPassword`, `passwd`, `passphrase`, `pass`/`DB_PASS` (but not
-/// `bypass`), then an optional closing quote (JSON).
+/// `dbPassword`, `passwd`, `passphrase`, `DB_PASS` (but not `bypass`), then
+/// an optional closing quote (JSON). A bare `pass` is [`BARE_PASS`].
 const PASSWORD_KEY: &str =
-    r#"(?:\b[A-Za-z0-9_.-]*(?:password|passwd|passphrase)|\b(?:[A-Za-z0-9.-]*[_.-])?pass)\b["']?"#;
+    r#"(?:\b[A-Za-z0-9_.-]*(?:password|passwd|passphrase)|\b[A-Za-z0-9.-]*[_.-]pass)\b["']?"#;
+/// `pass` alone. Test runners print `PASS: name` and `pass=3`, so it only
+/// counts with `=` and a value that isn't a small number, or with a quoted
+/// value (`"pass": "x"`).
+const BARE_PASS: &str = r#"\bpass\b["']?"#;
 /// End of a key name that holds a token or key: `token`, `GITHUB_TOKEN`,
 /// `client_secret`, `api_key`, `apiKey`, `x-api-key`, `SECRET_KEY`. It must
 /// *end* the name, so `tokenizer`, `max_tokens` and `secretName` don't count.
@@ -253,6 +257,12 @@ const ASSIGN_VALUE: &str = r#"[ \t]*(?:=>|:=|=)[ \t]*(?:"(?P<s>[^"\n]*)"|'(?P<s2
 /// (comments allowed), because `passwd: all authentication tokens updated`
 /// is a message, while `Password: hunter2` and YAML's `password: x` aren't.
 const COLON_VALUE: &str = r#"[ \t]*:[ \t]*(?:"(?P<s>[^"\n]*)"|'(?P<s2>[^'\n]*)'|(?P<s3>[^\s"'`,;&|]+)[ \t]*(?:#[^\n]*)?$)"#;
+/// `:` then a quoted value only.
+const QUOTED_COLON_VALUE: &str = r#"[ \t]*:[ \t]*(?:"(?P<s>[^"\n]*)"|'(?P<s2>[^'\n]*)')"#;
+
+/// The value of a command-line option: quoted (the inside is replaced, so
+/// `-p"a b"` goes whole) or a bare word.
+const FLAG_VALUE: &str = r#"(?:"(?P<s>[^"\n]*)"|'(?P<s2>[^'\n]*)'|(?P<s3>[^\s;&|]+))"#;
 
 const BEGIN_KEY: &str = r"-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----";
 const END_KEY: &str = r"-----END[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----";
@@ -303,17 +313,20 @@ fn specs() -> Vec<Spec> {
             r"(?i)aws secret access key \[[^\]\n]*\]:[ \t]*(?P<s>\S+)",
             always,
         ),
+        // No `\b` around these prefixes: they are distinctive enough, and a
+        // token can be glued to a word (`\e[31mghp_…` typed in a command,
+        // `ghp_…_old`).
         spec(
             "github-token",
-            r"\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b",
+            r"(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})",
             always,
         ),
         spec(
             "gitlab-token",
-            r"\bgl(?:pat|ptt|dt|rt)-[A-Za-z0-9_-]{20,}",
+            r"gl(?:pat|ptt|dt|rt)-[A-Za-z0-9_-]{20,}",
             always,
         ),
-        spec("slack-token", r"\bxox[abposre]-[A-Za-z0-9-]{10,}", always),
+        spec("slack-token", r"xox[abposre]-[A-Za-z0-9-]{10,}", always),
         spec(
             "slack-webhook",
             r"https://hooks\.slack\.com/(?:services|workflows)/(?P<s>[A-Za-z0-9/_-]{20,})",
@@ -360,34 +373,40 @@ fn specs() -> Vec<Spec> {
         // `db` is the database. Other programs use `-p` for ports and paths.
         spec(
             "cli-password",
-            r"\b(?:mysql|mariadb|mysqldump|mysqladmin|mysqlcheck|mysqlimport|mysqlshow|mysqlpump|mysqlsh|mariadb-dump|mariadb-admin)\b[^\n;&|]*?[ \t]-p(?P<s>[^\s;&|]+)",
+            format!(
+                r"\b(?:mysql|mariadb|mysqldump|mysqladmin|mysqlcheck|mysqlimport|mysqlshow|mysqlpump|mysqlsh|mariadb-dump|mariadb-admin)\b[^\n;&|]*?[ \t]-p{FLAG_VALUE}"
+            ),
             is_value,
         ),
         spec(
             "cli-password",
-            r"\bsshpass\b[^\n;&|]*?[ \t]-p[ \t]*(?P<s>[^\s;&|]+)",
+            format!(r"\bsshpass\b[^\n;&|]*?[ \t]-p[ \t]*{FLAG_VALUE}"),
             is_value,
         ),
         spec(
             "cli-password",
-            r"\b(?:docker|podman|buildah|skopeo|helm(?:[ \t]+registry)?)[ \t]+login\b[^\n;&|]*?[ \t]-p[ \t]*(?P<s>[^\s;&|]+)",
+            format!(
+                r"\b(?:docker|podman|buildah|skopeo|helm(?:[ \t]+registry)?)[ \t]+login\b[^\n;&|]*?[ \t]-p[ \t]*{FLAG_VALUE}"
+            ),
             is_value,
         ),
         spec(
             "cli-password",
-            r"\bredis-cli\b[^\n;&|]*?[ \t]-a[ \t]+(?P<s>[^\s;&|]+)",
+            format!(r"\bredis-cli\b[^\n;&|]*?[ \t]-a[ \t]+{FLAG_VALUE}"),
             is_value,
         ),
         spec(
             "cli-password",
-            r"\bcurl\b[^\n;&|]*?[ \t](?:-u|--user)(?:[ \t]+|=)?[^\s:;&|]+:(?P<s>[^\s;&|]+)",
+            r#"\bcurl\b[^\n;&|]*?[ \t](?:-u|--user)(?:[ \t]+|=)?(?:"[^"\n:]*:(?P<s>[^"\n]*)"|'[^'\n:]*:(?P<s2>[^'\n]*)'|[^\s:;&|"']+:(?P<s3>[^\s;&|]+))"#,
             is_value,
         ),
         // `--password x`, `--db-password=x`, `--token x`, `-passin pass:x`.
         // A following option (`--password --user x`) isn't a value.
         spec(
             "cli-password",
-            r"(?i)(?:^|[ \t])--?(?:[a-z0-9]+-)*(?:password|passwd|passphrase|pass|passin|passout|token|secret|api-?key|access-?key|secret-?key)(?:[ \t]+|=)(?P<s>[^\s;&|]+)",
+            format!(
+                r"(?i)(?:^|[ \t])--?(?:[a-z0-9]+-)*(?:password|passwd|passphrase|pass|passin|passout|token|secret|api-?key|access-?key|secret-?key)(?:[ \t]+|=){FLAG_VALUE}"
+            ),
             flag_value,
         ),
         spec(
@@ -398,6 +417,16 @@ fn specs() -> Vec<Spec> {
         spec(
             "password-assignment",
             format!("(?im){PASSWORD_KEY}{COLON_VALUE}"),
+            is_value,
+        ),
+        spec(
+            "password-assignment",
+            format!("(?i){BARE_PASS}{ASSIGN_VALUE}"),
+            secret_value,
+        ),
+        spec(
+            "password-assignment",
+            format!("(?i){BARE_PASS}{QUOTED_COLON_VALUE}"),
             is_value,
         ),
         spec(
@@ -513,10 +542,13 @@ fn is_value(v: &str) -> bool {
     !(env_ref || template || mask || placeholder || keyword)
 }
 
-/// [`is_value`], and not a short number: `token: 3` and `secret=0` are
-/// counts and flags, not credentials.
+/// [`is_value`], not a short number and not only punctuation: `token: 3`
+/// and `secret=0` are counts and flags, `Unexpected token: ')'` is a parser
+/// error, not credentials.
 fn secret_value(v: &str) -> bool {
-    is_value(v) && !(v.len() < 8 && v.chars().all(|c| c.is_ascii_digit()))
+    is_value(v)
+        && !(v.len() < 8 && v.chars().all(|c| c.is_ascii_digit()))
+        && v.chars().any(char::is_alphanumeric)
 }
 
 /// The value after `--password`: not another option.
@@ -703,6 +735,21 @@ pub(crate) mod tests {
             "[REDACTED:github-token]",
         );
         keeps("ghp_short and gh_pages");
+        // Glued to a word: a colour code typed in a command line stays as
+        // text (`\e[31m`), and nothing cleans it.
+        redacts(
+            &format!("echo -e \"\\e[31m{t}\\e[0m\""),
+            "echo -e \"\\e[31m[REDACTED:github-token]\\e[0m\"",
+        );
+        redacts(&format!("{t}_old"), "[REDACTED:github-token]_old");
+        redacts(
+            &format!("printf '\\033[1mglpat-{}'", "Ab1-".repeat(5)),
+            "printf '\\033[1m[REDACTED:gitlab-token]'",
+        );
+        redacts(
+            &format!("\\e[1mxoxb-{}-{}", "1234567890", "AbCdEf123456"),
+            "\\e[1m[REDACTED:slack-token]",
+        );
 
         redacts(
             &format!("glpat-{}", "Ab1-".repeat(5)),
@@ -825,7 +872,7 @@ pub(crate) mod tests {
         keeps("mkdir -p build/out && ssh -p 2222 host");
         redacts(
             "sshpass -p 'hunter2' ssh host",
-            "sshpass -p [REDACTED:cli-password] ssh host",
+            "sshpass -p '[REDACTED:cli-password]' ssh host",
         );
         redacts(
             "sshpass -phunter2 ssh -p 22 host",
@@ -851,6 +898,23 @@ pub(crate) mod tests {
         redacts(
             "openssl rsa -in k.pem -passin pass:hunter2",
             "openssl rsa -in k.pem -passin [REDACTED:cli-password]",
+        );
+        // Quoted values with spaces go whole, not just their first word.
+        redacts(
+            r#"mysql -u root -p"correct horse" db"#,
+            r#"mysql -u root -p"[REDACTED:cli-password]" db"#,
+        );
+        redacts(
+            "tool --password 'correct horse battery' --db-password=\"a b\"",
+            "tool --password '[REDACTED:cli-password]' --db-password=\"[REDACTED:cli-password]\"",
+        );
+        redacts(
+            "curl -u 'admin:correct horse' https://x",
+            "curl -u 'admin:[REDACTED:cli-password]' https://x",
+        );
+        redacts(
+            r#"docker login -u me -p "a b" r.example.com"#,
+            r#"docker login -u me -p "[REDACTED:cli-password]" r.example.com"#,
         );
         keeps("docker login --password-stdin < pw && tool --token-file t --bypass x");
         keeps("psql --password --user me");
@@ -915,9 +979,36 @@ pub(crate) mod tests {
         keeps("password=$DB_PASS token=${GITHUB_TOKEN} secret=$(cat s.txt)");
         keeps("max_tokens=4096 tokenizer: bert-base-uncased bypass=1");
         keeps("token: 3\nsecret: true\npassword: null\npassword=\"\"");
+        // Parser errors quote the token they choked on.
+        keeps("SyntaxError: Unexpected token: ')'\nparse error: unexpected token: \"}\"");
         keeps("if password == other: and password != x");
         keeps("password_hash: x secretName: tls");
         keeps("PWD=/home/user OLDPWD=/tmp");
+    }
+
+    /// Test runners print `PASS:` lines and counts (`make check`, TAP,
+    /// Go, Jest). They are results, not passwords.
+    #[test]
+    fn test_results_are_not_passwords() {
+        keeps("# TOTAL: 3\n# PASS:  3\n# SKIP:  0\n# FAIL:  0");
+        keeps("PASS: tests/foo.test\nPASS: t-parse 2 - empty input");
+        keeps("test_login ... PASS: 0.2s");
+        keeps("Pass: 3/5");
+        keeps("pass=3 fail=0 skip=1");
+        // A bare `pass` still counts with `=` or a quoted value.
+        redacts("pass=hunter2", "pass=[REDACTED:password-assignment]");
+        redacts(
+            "PASS=hunter2 ./run",
+            "PASS=[REDACTED:password-assignment] ./run",
+        );
+        redacts(
+            r#"{"user": "me", "pass": "hunter2"}"#,
+            r#"{"user": "me", "pass": "[REDACTED:password-assignment]"}"#,
+        );
+        redacts(
+            "DB_PASS: hunter2",
+            "DB_PASS: [REDACTED:password-assignment]",
+        );
     }
 
     #[test]

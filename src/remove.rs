@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::{bail, Result};
 
+use crate::ipc;
 use crate::recorder::SESSION_ENV;
 use crate::store::{self, Meta, SessionDir};
 use crate::view;
@@ -24,13 +25,32 @@ pub fn remove(sessions_dir: &Path, queries: &[String], yes: bool) -> Result<()> 
         }
     }
 
-    // The only reliable "still recording" signal is the environment of the
-    // shell we run in: meta.json holds no pid.
+    // The session this shell is part of gets its own, clearer message.
     let current = std::env::var(SESSION_ENV).ok();
     if let Some(s) = chosen.iter().find(|s| current.as_deref() == Some(&s.id)) {
         bail!(
             "`{}` is the session you are recording in right now; type `exit` first",
             s.id
+        );
+    }
+    // Recorded in another terminal: its recorder holds the log's lock (or,
+    // on a file system without locks, answers on its socket).
+    let live: Vec<&str> = chosen
+        .iter()
+        .filter(|s| {
+            store::is_locked(s)
+                || (!store::has_ended(s) && ipc::is_listening(&ipc::socket_path(&s.id)))
+        })
+        .map(|s| s.id.as_str())
+        .collect();
+    if !live.is_empty() {
+        bail!(
+            "{} still being recorded in another terminal (or another bbx is adding to it); \
+             type `exit` in that session first. Nothing was deleted",
+            live.iter()
+                .map(|id| format!("`{id}` is"))
+                .collect::<Vec<_>>()
+                .join(", ")
         );
     }
     let unended: Vec<&SessionDir> = chosen.iter().filter(|s| !store::has_ended(s)).collect();
@@ -96,6 +116,27 @@ fn confirm(prompt: &str, input: &mut impl BufRead, out: &mut impl Write) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A session recorded in another terminal holds the lock on its
+    /// `events.jsonl` (ADR 005). Deleting it would lose the whole recording,
+    /// even with `--yes`.
+    #[test]
+    fn a_session_recording_in_another_terminal_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("sessions");
+        let live = sessions.join("20261127-100000-live");
+        std::fs::create_dir_all(&live).unwrap();
+        let log = store::EventLog::create(&live.join(store::EVENTS_FILE)).unwrap();
+
+        let err = remove(&sessions, &["last".to_string()], true).unwrap_err();
+        assert!(err.to_string().contains("being recorded"), "{err}");
+        assert!(live.exists());
+
+        // Once the recorder is gone (lock dropped), it can go.
+        drop(log);
+        remove(&sessions, &["last".to_string()], true).unwrap();
+        assert!(!live.exists());
+    }
 
     #[test]
     fn only_yes_confirms() {

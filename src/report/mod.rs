@@ -134,7 +134,19 @@ pub fn write(
     let markdown = template::render(&loaded, local);
     let path = session.path.join(REPORT_FILE);
     let tmp = session.path.join(format!("{REPORT_FILE}.tmp"));
-    let mut file = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    // One left by a crash is removed first, and the new one must not exist
+    // yet: a symlink in its place would be followed and its target
+    // overwritten.
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err).with_context(|| format!("removing {}", tmp.display())),
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .with_context(|| format!("creating {}", tmp.display()))?;
     file.write_all(markdown.as_bytes())?;
     file.sync_all()?;
     fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
@@ -143,7 +155,7 @@ pub fn write(
 
 /// Replaces secrets in every text of a loaded session that the report
 /// shows: title, folders, commands (also what "How to reproduce" repeats),
-/// whole outputs, notes, file paths and whole diffs. Done before rendering,
+/// whole outputs, notes, attachment and file paths and whole diffs. Done before rendering,
 /// because rendering shortens and trims, and a cut could leave part of a
 /// secret that no rule recognises any more.
 pub fn redact(session: &mut Session, redactor: Redactor) {
@@ -172,7 +184,15 @@ pub fn redact(session: &mut Session, redactor: Redactor) {
                 }
             }
             Entry::Note { text, .. } => clean(text),
-            Entry::Attachment { original_path, .. } => clean(original_path),
+            // The stored name is made from the file's own name.
+            Entry::Attachment {
+                original_path,
+                stored_as,
+                ..
+            } => {
+                clean(original_path);
+                clean(stored_as);
+            }
         }
     }
     session.redaction = Redaction::On {
@@ -375,13 +395,41 @@ fn read_diff(
     warnings: &mut Vec<String>,
 ) -> Option<(String, String)> {
     let rel = files.iter().find_map(|f| f.diff.clone())?;
-    match fs::read_to_string(session.join(&rel)) {
+    match read_diff_file(session, &rel) {
         Ok(text) => Some((rel, text)),
         Err(err) => {
-            warnings.push(format!("`{rel}` could not be read: {err}."));
+            warnings.push(format!("`{rel}` could not be read: {err:#}."));
             None
         }
     }
+}
+
+/// Reads `<session>/diffs/<name>`. The name comes from `events.jsonl`,
+/// which may be damaged or made by hand, so nothing else is read: no `..`,
+/// no absolute path, no symlink, no pipe or device (opening a pipe would
+/// wait forever for a writer).
+fn read_diff_file(session: &Path, rel: &str) -> Result<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+    let parts: Vec<Component> = Path::new(rel).components().collect();
+    let inside = matches!(
+        parts.as_slice(),
+        [Component::Normal(dir), Component::Normal(_)] if *dir == store::DIFFS_DIR
+    );
+    if !inside {
+        anyhow::bail!("not a file in `{}/`", store::DIFFS_DIR);
+    }
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(session.join(rel))?;
+    if !file.metadata()?.is_file() {
+        anyhow::bail!("not a regular file");
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
 }
 
 /// `output.raw`, read one command at a time.
@@ -503,6 +551,103 @@ mod tests {
                 assert!(c.output.lines.is_empty(), "{c:?}");
             }
         }
+    }
+
+    /// A command event naming `diff` as its diff file.
+    fn command_with_diff(diff: &str) -> String {
+        format!(
+            r#"{{"schema_version":1,"seq":2,"ts":"2026-10-22T14:00:06Z","type":"command","start_seq":1,"cmd":"nano a","cwd":"/w","started_at":"2026-10-22T14:00:05Z","ended_at":"2026-10-22T14:00:06Z","exit_code":0,"output":{{"offset":0,"len":0}},"files":[{{"path":"/w/a","change":"modified","size_before":1,"size_after":2,"lines_added":1,"lines_removed":0,"diff":{},"skipped":null}}]}}"#,
+            serde_json::to_string(diff).unwrap()
+        )
+    }
+
+    /// The diff path comes from `events.jsonl`. Only files in `diffs/` are
+    /// read: a damaged or hand-made log must not put another file into the
+    /// report, or hang it on a pipe.
+    #[test]
+    fn diffs_are_only_read_from_the_diffs_folder() {
+        let start = r#"{"schema_version":1,"seq":1,"ts":"2026-10-22T14:00:05Z","type":"command_start","cmd":"nano a","cwd":"/w","started_at":"2026-10-22T14:00:05Z","output_offset":0}"#;
+        for rel in [
+            "../private.txt",
+            "ABSOLUTE",
+            "diffs/../../private.txt",
+            "diffs/link.diff",
+            "diffs/fifo.diff",
+        ] {
+            let (tmp, session) = session_with(&[start], "");
+            // Next to the session folder, so `../private.txt` reaches it.
+            let private = tmp.path().join("private.txt");
+            fs::write(&private, "PRIVATE CONTENT\n").unwrap();
+            let rel = rel.replace("ABSOLUTE", &private.to_string_lossy());
+            let events = format!("{start}\n{}\n", command_with_diff(&rel));
+            fs::write(session.path.join(store::EVENTS_FILE), events).unwrap();
+            let diffs = session.path.join("diffs");
+            fs::create_dir(&diffs).unwrap();
+            std::os::unix::fs::symlink(&private, diffs.join("link.diff")).unwrap();
+            rustix::fs::mkfifoat(
+                rustix::fs::CWD,
+                diffs.join("fifo.diff"),
+                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            )
+            .unwrap();
+
+            let loaded = load_with(&session, true).unwrap();
+            let Entry::Command(c) = &loaded.entries[0] else {
+                panic!("{:?}", loaded.entries);
+            };
+            assert!(c.diff.is_none(), "{rel}: {:?}", c.diff);
+            assert!(
+                loaded
+                    .warnings
+                    .iter()
+                    .any(|w| w.starts_with(&format!("`{rel}`"))),
+                "{rel}: {:?}",
+                loaded.warnings
+            );
+        }
+        // A real one still works.
+        let (_tmp, session) = session_with(&[start, &command_with_diff("diffs/2.diff")], "");
+        fs::create_dir(session.path.join("diffs")).unwrap();
+        fs::write(session.path.join("diffs/2.diff"), "+x\n").unwrap();
+        let loaded = load_with(&session, true).unwrap();
+        let Entry::Command(c) = &loaded.entries[0] else {
+            panic!("{:?}", loaded.entries);
+        };
+        assert_eq!(c.diff, Some(("diffs/2.diff".into(), "+x\n".into())));
+    }
+
+    /// A `report.md.tmp` left in the folder, even a symlink, is replaced:
+    /// writing through it would overwrite whatever it points to.
+    #[test]
+    fn the_temporary_report_never_follows_a_symlink() {
+        let (tmp, session) = session_with(&[], "");
+        Meta {
+            schema_version: store::SCHEMA_VERSION,
+            title: "t".into(),
+            host: "h".into(),
+            user: "user".into(),
+            shell: "/bin/bash".into(),
+            cwd: "/home/user".into(),
+            started_at: Timestamp::now(),
+            ended_at: None,
+            track_files: false,
+        }
+        .write(&session.path)
+        .unwrap();
+        let victim = tmp.path().join("victim.txt");
+        fs::write(&victim, "keep me").unwrap();
+        let temp_report = session.path.join(format!("{REPORT_FILE}.tmp"));
+        std::os::unix::fs::symlink(&victim, &temp_report).unwrap();
+
+        let (path, _) = write(&session, UtcOffset::UTC, Some(Redactor::default())).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me");
+        assert!(fs::read_to_string(path).unwrap().starts_with("# t"));
+        assert!(!temp_report.exists());
+
+        // A stale regular one (a crash mid-write) is fine too.
+        fs::write(&temp_report, "half").unwrap();
+        write(&session, UtcOffset::UTC, None).unwrap();
+        assert!(!temp_report.exists());
     }
 
     #[test]
