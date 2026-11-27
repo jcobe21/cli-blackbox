@@ -1115,6 +1115,29 @@ mod tests {
         }
     }
 
+    /// The stored name of an attachment comes from the file's own name, so
+    /// a token in the name is in it too.
+    #[test]
+    fn attachment_names_are_redacted() {
+        let p = planted();
+        let mut session = Session {
+            id: "20261127-090000-attach".into(),
+            dir: PathBuf::from("/home/user/sessions/20261127-090000-attach"),
+            meta: meta(false),
+            entries: vec![Entry::Attachment {
+                at: at(5),
+                original_path: format!("/home/user/{}.txt", p.github),
+                stored_as: format!("attachments/{}.txt", p.github),
+            }],
+            warnings: Vec::new(),
+            redaction: Redaction::Off,
+        };
+        crate::report::redact(&mut session, Redactor::default());
+        let md = render(&session, UtcOffset::UTC);
+        assert!(!md.contains(&p.github[..12]), "{md}");
+        assert!(md.contains("attachments/[REDACTED:github-token].txt"), "{md}");
+    }
+
     #[test]
     fn report_with_planted_secrets_is_redacted() {
         let p = planted();

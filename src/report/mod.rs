@@ -143,7 +143,7 @@ pub fn write(
 
 /// Replaces secrets in every text of a loaded session that the report
 /// shows: title, folders, commands (also what "How to reproduce" repeats),
-/// whole outputs, notes, file paths and whole diffs. Done before rendering,
+/// whole outputs, notes, attachment and file paths and whole diffs. Done before rendering,
 /// because rendering shortens and trims, and a cut could leave part of a
 /// secret that no rule recognises any more.
 pub fn redact(session: &mut Session, redactor: Redactor) {
@@ -172,7 +172,15 @@ pub fn redact(session: &mut Session, redactor: Redactor) {
                 }
             }
             Entry::Note { text, .. } => clean(text),
-            Entry::Attachment { original_path, .. } => clean(original_path),
+            // The stored name is made from the file's own name.
+            Entry::Attachment {
+                original_path,
+                stored_as,
+                ..
+            } => {
+                clean(original_path);
+                clean(stored_as);
+            }
         }
     }
     session.redaction = Redaction::On {
