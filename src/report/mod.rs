@@ -383,13 +383,41 @@ fn read_diff(
     warnings: &mut Vec<String>,
 ) -> Option<(String, String)> {
     let rel = files.iter().find_map(|f| f.diff.clone())?;
-    match fs::read_to_string(session.join(&rel)) {
+    match read_diff_file(session, &rel) {
         Ok(text) => Some((rel, text)),
         Err(err) => {
-            warnings.push(format!("`{rel}` could not be read: {err}."));
+            warnings.push(format!("`{rel}` could not be read: {err:#}."));
             None
         }
     }
+}
+
+/// Reads `<session>/diffs/<name>`. The name comes from `events.jsonl`,
+/// which may be damaged or made by hand, so nothing else is read: no `..`,
+/// no absolute path, no symlink, no pipe or device (opening a pipe would
+/// wait forever for a writer).
+fn read_diff_file(session: &Path, rel: &str) -> Result<String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::path::Component;
+    let parts: Vec<Component> = Path::new(rel).components().collect();
+    let inside = matches!(
+        parts.as_slice(),
+        [Component::Normal(dir), Component::Normal(_)] if *dir == store::DIFFS_DIR
+    );
+    if !inside {
+        anyhow::bail!("not a file in `{}/`", store::DIFFS_DIR);
+    }
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(session.join(rel))?;
+    if !file.metadata()?.is_file() {
+        anyhow::bail!("not a regular file");
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
 }
 
 /// `output.raw`, read one command at a time.
@@ -511,6 +539,66 @@ mod tests {
                 assert!(c.output.lines.is_empty(), "{c:?}");
             }
         }
+    }
+
+    /// A command event naming `diff` as its diff file.
+    fn command_with_diff(diff: &str) -> String {
+        format!(
+            r#"{{"schema_version":1,"seq":2,"ts":"2026-10-22T14:00:06Z","type":"command","start_seq":1,"cmd":"nano a","cwd":"/w","started_at":"2026-10-22T14:00:05Z","ended_at":"2026-10-22T14:00:06Z","exit_code":0,"output":{{"offset":0,"len":0}},"files":[{{"path":"/w/a","change":"modified","size_before":1,"size_after":2,"lines_added":1,"lines_removed":0,"diff":{},"skipped":null}}]}}"#,
+            serde_json::to_string(diff).unwrap()
+        )
+    }
+
+    /// The diff path comes from `events.jsonl`. Only files in `diffs/` are
+    /// read: a damaged or hand-made log must not put another file into the
+    /// report, or hang it on a pipe.
+    #[test]
+    fn diffs_are_only_read_from_the_diffs_folder() {
+        let start = r#"{"schema_version":1,"seq":1,"ts":"2026-10-22T14:00:05Z","type":"command_start","cmd":"nano a","cwd":"/w","started_at":"2026-10-22T14:00:05Z","output_offset":0}"#;
+        for rel in [
+            "../private.txt",
+            "ABSOLUTE",
+            "diffs/../../private.txt",
+            "diffs/link.diff",
+            "diffs/fifo.diff",
+        ] {
+            let (tmp, session) = session_with(&[start], "");
+            // Next to the session folder, so `../private.txt` reaches it.
+            let private = tmp.path().join("private.txt");
+            fs::write(&private, "PRIVATE CONTENT\n").unwrap();
+            let rel = rel.replace("ABSOLUTE", &private.to_string_lossy());
+            let events = format!("{start}\n{}\n", command_with_diff(&rel));
+            fs::write(session.path.join(store::EVENTS_FILE), events).unwrap();
+            let diffs = session.path.join("diffs");
+            fs::create_dir(&diffs).unwrap();
+            std::os::unix::fs::symlink(&private, diffs.join("link.diff")).unwrap();
+            rustix::fs::mkfifoat(
+                rustix::fs::CWD,
+                &diffs.join("fifo.diff"),
+                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            )
+            .unwrap();
+
+            let loaded = load_with(&session, true).unwrap();
+            let Entry::Command(c) = &loaded.entries[0] else {
+                panic!("{:?}", loaded.entries);
+            };
+            assert!(c.diff.is_none(), "{rel}: {:?}", c.diff);
+            assert!(
+                loaded.warnings.iter().any(|w| w.starts_with(&format!("`{rel}`"))),
+                "{rel}: {:?}",
+                loaded.warnings
+            );
+        }
+        // A real one still works.
+        let (_tmp, session) = session_with(&[start, &command_with_diff("diffs/2.diff")], "");
+        fs::create_dir(session.path.join("diffs")).unwrap();
+        fs::write(session.path.join("diffs/2.diff"), "+x\n").unwrap();
+        let loaded = load_with(&session, true).unwrap();
+        let Entry::Command(c) = &loaded.entries[0] else {
+            panic!("{:?}", loaded.entries);
+        };
+        assert_eq!(c.diff, Some(("diffs/2.diff".into(), "+x\n".into())));
     }
 
     #[test]
