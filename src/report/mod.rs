@@ -134,7 +134,19 @@ pub fn write(
     let markdown = template::render(&loaded, local);
     let path = session.path.join(REPORT_FILE);
     let tmp = session.path.join(format!("{REPORT_FILE}.tmp"));
-    let mut file = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+    // One left by a crash is removed first, and the new one must not exist
+    // yet: a symlink in its place would be followed and its target
+    // overwritten.
+    match fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err).with_context(|| format!("removing {}", tmp.display())),
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .with_context(|| format!("creating {}", tmp.display()))?;
     file.write_all(markdown.as_bytes())?;
     file.sync_all()?;
     fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
@@ -599,6 +611,40 @@ mod tests {
             panic!("{:?}", loaded.entries);
         };
         assert_eq!(c.diff, Some(("diffs/2.diff".into(), "+x\n".into())));
+    }
+
+    /// A `report.md.tmp` left in the folder, even a symlink, is replaced:
+    /// writing through it would overwrite whatever it points to.
+    #[test]
+    fn the_temporary_report_never_follows_a_symlink() {
+        let (tmp, session) = session_with(&[], "");
+        Meta {
+            schema_version: store::SCHEMA_VERSION,
+            title: "t".into(),
+            host: "h".into(),
+            user: "user".into(),
+            shell: "/bin/bash".into(),
+            cwd: "/home/user".into(),
+            started_at: Timestamp::now(),
+            ended_at: None,
+            track_files: false,
+        }
+        .write(&session.path)
+        .unwrap();
+        let victim = tmp.path().join("victim.txt");
+        fs::write(&victim, "keep me").unwrap();
+        let temp_report = session.path.join(format!("{REPORT_FILE}.tmp"));
+        std::os::unix::fs::symlink(&victim, &temp_report).unwrap();
+
+        let (path, _) = write(&session, UtcOffset::UTC, Some(Redactor::default())).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep me");
+        assert!(fs::read_to_string(path).unwrap().starts_with("# t"));
+        assert!(!temp_report.exists());
+
+        // A stale regular one (a crash mid-write) is fine too.
+        fs::write(&temp_report, "half").unwrap();
+        write(&session, UtcOffset::UTC, None).unwrap();
+        assert!(!temp_report.exists());
     }
 
     #[test]
