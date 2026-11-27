@@ -59,8 +59,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--session <id|last>` on both adds a note or file to a finished session.
 - Recorded shells get `BBX_SESSION_SOCKET`, the recorder's private Unix socket
   (ADR 005).
+- `bbx report` redacts secrets by default: known token formats, private key
+  blocks, passwords in URLs, command lines and `~/.netrc`, `password=`/`token=`
+  style values and random-looking strings after a word like `key`. Each becomes
+  `[REDACTED:<rule>]`; the report and stderr say how many per rule. Raw session
+  files stay unredacted (ADR 006).
+- `bbx report --no-redact` turns redaction off (said at the top of the report);
+  `--redact-pii` also redacts email and IPv4 addresses.
 
 ### Fixed
+
+- bbx no longer panics (exit 101) when its stderr can't be written, e.g. when
+  the terminal went away; it keeps recording and exits with the shell's status.
 
 - `bbx list` no longer counts the `exit` that closed a session as a command.
 - Report: "How to reproduce" dropped lines that start with `cd` or a viewer but
