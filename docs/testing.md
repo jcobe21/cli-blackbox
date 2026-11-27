@@ -10,6 +10,15 @@ scripts/check.sh --release   # + the static musl binary
 scripts/measure-latency.py   # overhead per command vs plain bash (after --release)
 ```
 
+Property tests (`proptest`, 256 cases each by default) run with the rest;
+[testing-properties.md](testing-properties.md) lists them:
+
+```bash
+cargo test prop_tests                        # only the property tests (seconds)
+PROPTEST_CASES=4000 cargo test prop_tests    # deep pass, before releases
+cargo test -- --ignored                      # known bugs kept as failing tests
+```
+
 A change is done only when `scripts/check.sh` passes. Snapshot files live in
 `src/snapshots/` and `src/report/snapshots/`; after an intended change, review the new `.snap.new` files
 (or run with `INSTA_UPDATE=always` and review the diff) before committing.
@@ -29,6 +38,12 @@ Two rules that keep the end-to-end tests reliable:
 - Act like a person around Ctrl-C: wait for the prompt first. The terminal itself
   discards keys typed after Ctrl-C until the next prompt (standard behaviour,
   not specific to `bbx`).
+
+## Count
+
+**2026-11-27: 238 tests** (188 unit, 28 CLI, 22 end-to-end) plus 1 ignored
+(a known bug, see "Not tested yet"). The inventory below is the one from
+2026-10-21; what the test pass of 2026-11-27 added is listed after it.
 
 ## Inventory (104 tests, 2026-10-21)
 
@@ -94,6 +109,43 @@ pipe exists; the pipe is removed at the end.
 
 Stability: the full suite passed 10 times in a row, and 3 copies ran at the same
 time without failures (re-checked 2026-10-21 with file tracking).
+
+## Added 2026-11-27 (test pass after M4)
+
+Closing the "known gaps" of the development log, and property tests for
+redaction and for damaged session folders.
+
+- **8 MiB bounded read** (`report`): through `load`, a 12 MiB output in the
+  middle of `output.raw` comes out as its own head and tail (first and last
+  line kept, neighbours' output not mixed in, gap "5 MiB" counted after cutting
+  back to whole lines); exactly 8 MiB is read whole; a 9 MiB output without a
+  line break is only the gap line; an unfinished command runs to the end. The
+  M4 test `huge_output_cut_never_splits_a_secret` covers a token at the cuts.
+- **Retry linking** (`template`): linked with each kind of result (worked,
+  failed, Ctrl-C, never finished), `sudo` ignored, exactly 5 commands later is a
+  retry and 6 is not (then nothing is said), "was not run again", Ctrl-C'd
+  commands too. Known limit pinned by the test: by program name only (`gti` →
+  `git` isn't linked, `git push` → `git pull` is).
+- **Quotes in command lines** (`template`): `echo "a; rm b"`, `'x | mv a b'`,
+  `a\; rm b`, quoted newlines and unclosed quotes are one command for "Files
+  touched" and "How to reproduce" (a quoted `cd` no longer resets the folder).
+  **Bug fixed** (`5d801f0`): the line was split at every `;`, `&`, `|`.
+- **Session ids** (`store`, `tests/cli.rs`): `report`, `show`, `rm` and
+  `note --session` agree on `last`, exact ids (also when a prefix of a `-2` id),
+  unique prefixes; an ambiguous id fails everywhere with "matches 2 sessions"
+  and changes nothing (`rm` checks all ids before deleting any).
+- **Property tests**: redaction (idempotent, also on arbitrary text; a generated
+  secret of every rule in random text never survives, also with closing
+  punctuation and several at once; text without secrets is unchanged); any
+  session folder (damaged `events.jsonl` lines, wrong types, huge numbers,
+  extreme dates, junk `meta.json`/`output.raw`) through `read_events`, `bbx list`,
+  `bbx show` and `bbx report`, redacted and not, never panics; problem lines
+  survive trimming; quote-aware splitting; session id resolution.
+  **Bug fixed** (`ddd18eb`): a valid date past year 9999 in UTC
+  (`9999-12-31T23:59:59-01:00`) panicked in `read_events`, and a date at the end
+  of the calendar panicked when shown in a local offset.
+- **Flakiness**: `tests/record.rs` and `tests/cli.rs` each ran 5 times in a row,
+  before and after these changes: no failures.
 
 ## Exploratory checks (2026-10-19)
 
@@ -192,7 +244,14 @@ for the 4.4 MB `dnf` session; the report keeps its one `Curl error (35)` line).
 ## Not tested yet
 
 - File tracking on a slow or stuck filesystem (the 1 s switch-off has no test).
-- The report on output over 8 MiB (only its start and end are read).
+- **Known bug, ignored test** `store::tests::last_is_the_latest_of_many_in_one_second`:
+  ids sort as text, so among 10+ sessions started in the same second with the
+  same title `-10` sorts before `-9` and `last` picks the wrong one (between
+  different titles in one second, the slug decides). Rare; the fix is to sort
+  by start time, which `list_sessions` doesn't read today.
+- Trimming folds runs of 4+ similar *problem* lines too (`error at line 10`,
+  `… 20`, …: first and last kept). That is ADR 004 as written; the property test
+  accepts it, and it is a design point to revisit, not a bug.
 - File tracking with `nano` and `vim` by a person (scripted `vi` only).
 - A disk filling up during a recording (the code warns at the end; no test).
 - Prompt frameworks that rewrite `PROMPT_COMMAND` (bash-preexec, starship).
