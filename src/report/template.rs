@@ -540,12 +540,46 @@ fn first_program(cmd: &str) -> &str {
 }
 
 /// The program of each part of `a && b; c | d`, in order, empty parts left
-/// out. Quotes aren't understood, so `echo "a; rm b"` gives `echo`, `rm`:
-/// for the report that errs on the side of mentioning a command.
+/// out. A separator inside quotes or after a `\` is text, so
+/// `echo "a; rm b"` is one `echo`. Commands inside `"$(…)"` are not looked
+/// for: rare in an interactive line, and only a report row is lost.
 fn command_parts(cmd: &str) -> impl Iterator<Item = &str> {
-    cmd.split(['\n', ';', '&', '|'])
+    split_unquoted(cmd)
+        .into_iter()
         .map(first_program)
         .filter(|p| !p.is_empty())
+}
+
+/// `cmd` cut at every newline, `;`, `&` and `|` that bash would see as a
+/// separator: not inside '…' or "…", not escaped with `\`. An unclosed
+/// quote runs to the end.
+fn split_unquoted(cmd: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in cmd.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, c) {
+            // No escapes inside single quotes: `'a\'` is closed.
+            (Some('\''), '\'') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => escaped = true,
+            (Some('"'), '"') => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\n' | ';' | '&' | '|') => {
+                parts.push(&cmd[start..i]);
+                start = i + c.len_utf8();
+            }
+            (None, _) => {}
+        }
+    }
+    parts.push(&cmd[start..]);
+    parts
 }
 
 /// What each [`FILE_WRITERS`] program in the line does, once each, in order,
@@ -1179,6 +1213,50 @@ mod tests {
             clean_session.redaction.summary(),
             "bbx: no secrets found to redact"
         );
+    }
+
+    /// `echo "a; rm b"` only prints: a separator inside quotes (or escaped)
+    /// doesn't start another command, so nothing is listed as touched.
+    #[test]
+    fn quoted_separators_are_not_command_boundaries() {
+        let actions = |cmd: &str| file_actions(&command(1, cmd, "/", 0, Some(0)));
+        let none = Vec::<&str>::new();
+        assert_eq!(actions(r#"echo "a; rm b""#), none);
+        assert_eq!(actions("echo 'x | mv a b && cp c d'"), none);
+        assert_eq!(actions(r"echo a\; rm b"), none);
+        assert_eq!(actions("echo \"line 1\nrm x\""), none);
+        assert_eq!(actions(r#"echo "it's"; rm b"#), ["removed"]);
+        assert_eq!(actions(r#"echo "a \" ; rm b""#), none);
+        assert_eq!(actions(r"echo 'a\'; rm b"), ["removed"]);
+        // Real separators next to quotes still count.
+        assert_eq!(actions(r#"echo "a";rm b"#), ["removed"]);
+        assert_eq!(actions(r"printf '%s\n' x && cp a b"), ["copied"]);
+        assert_eq!(actions("echo 'a'|mv a b"), ["moved"]);
+        // An unclosed quote runs to the end of the line, as bash reads it.
+        assert_eq!(actions(r#"echo "a; rm b"#), none);
+    }
+
+    /// Same rule in "How to reproduce": a quoted `cd` doesn't move the
+    /// shell, so the next command needs no `cd` of its own.
+    #[test]
+    fn reproduce_reads_quotes_too() {
+        let commands = vec![
+            command(1, r#"echo "now; cd /tmp" >> notes.txt"#, "/w", 0, Some(0)),
+            command(2, "touch a", "/w", 1, Some(1)),
+        ];
+        let session = Session {
+            id: "20261021-160000-q".into(),
+            dir: PathBuf::from("/data/sessions/20261021-160000-q"),
+            meta: meta(false),
+            entries: commands.into_iter().map(Entry::Command).collect(),
+            warnings: Vec::new(),
+            redaction: nothing_found(),
+        };
+        let md = render(&session, UtcOffset::UTC);
+        assert!(!md.contains("## Files touched"), "{md}");
+        let script = md.split("## How to reproduce").nth(1).unwrap();
+        assert_eq!(script.matches("cd /w").count(), 1, "{script}");
+        assert!(script.contains("touch a"), "{script}");
     }
 
     #[test]
