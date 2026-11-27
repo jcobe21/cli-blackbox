@@ -307,6 +307,35 @@ fn prefix_lookup_and_ambiguity() {
         .stderr(predicate::str::contains("matches 2 sessions"));
 }
 
+/// bbx's messages on stderr are for the user; when they can't be written
+/// (a closed or full stderr) the work must still be done and the exit
+/// status must stay meaningful, not 101 from a panic (QA-04).
+#[test]
+fn an_unwritable_stderr_is_not_a_panic() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture(data.path(), "20261022-140000-demo", "Demo");
+    let full = || {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+    };
+    let run = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_bbx"))
+            .args(args)
+            .env("BBX_DATA_DIR", data.path())
+            .env_remove("BBX_SESSION_ID")
+            .stdout(std::process::Stdio::null())
+            .stderr(full())
+            .status()
+            .unwrap()
+    };
+    assert_eq!(run(&["report", "last"]).code(), Some(0));
+    assert!(dir.join("report.md").exists());
+    assert_eq!(run(&["rm", "--yes", "last"]).code(), Some(0));
+    assert!(!dir.exists());
+}
+
 #[test]
 fn rm_yes_deletes_the_session() {
     let data = tempfile::tempdir().unwrap();

@@ -50,6 +50,18 @@ impl Recorded {
     /// Like [`Recorded::launch`], in the home, data and runtime dirs of an
     /// earlier recording.
     fn launch_in(tmp: TempDir, args: &[&str], bashrc: &str, env: &[(&str, &str)]) -> Self {
+        Self::launch_program(tmp, env!("CARGO_BIN_EXE_bbx"), args, bashrc, env)
+    }
+
+    /// Like [`Recorded::launch_in`], running `program` instead of bbx, e.g.
+    /// a shell that starts bbx with a redirection.
+    fn launch_program(
+        tmp: TempDir,
+        program: &str,
+        args: &[&str],
+        bashrc: &str,
+        env: &[(&str, &str)],
+    ) -> Self {
         let home = tmp.path().join("home");
         fs::create_dir_all(&home).unwrap();
         fs::write(home.join(".bashrc"), bashrc).unwrap();
@@ -61,7 +73,7 @@ impl Recorded {
                 ..PtySize::default()
             })
             .unwrap();
-        let mut cmd = CommandBuilder::new(env!("CARGO_BIN_EXE_bbx"));
+        let mut cmd = CommandBuilder::new(program);
         cmd.args(args);
         cmd.cwd(&home);
         cmd.env("HOME", &home);
@@ -509,6 +521,28 @@ fn background_jobs_do_not_keep_the_session_open() {
     s.wait_for_exit();
     assert!(started.elapsed() < Duration::from_secs(3));
     assert_eq!(s.events().last().unwrap()["type"], "session_end");
+}
+
+/// bbx's own messages can't be written when its stderr is gone or full (a
+/// terminal that went away). The session is recorded anyway, and bbx exits
+/// with the shell's status, not 101 from a panic (QA-04).
+#[test]
+fn an_unwritable_stderr_does_not_stop_the_recording() {
+    let bbx = env!("CARGO_BIN_EXE_bbx");
+    let mut s = Recorded::launch_program(
+        tempfile::tempdir().unwrap(),
+        "/bin/bash",
+        &["-c", r#"exec "$0" start full 2>/dev/full"#, bbx],
+        "",
+        &[],
+    );
+    s.wait_for_prompts(1);
+    s.type_line("echo still recorded");
+    s.wait_for_command("echo still recorded");
+    s.type_line("exit 4");
+    assert_eq!(s.wait_for_exit(), 4, "screen: {}", s.screen());
+    let events = s.events();
+    assert_eq!(events.last().unwrap()["type"], "session_end");
 }
 
 #[test]

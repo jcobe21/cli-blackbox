@@ -35,7 +35,7 @@ pub fn remove(sessions_dir: &Path, queries: &[String], yes: bool) -> Result<()> 
     }
     let unended: Vec<&SessionDir> = chosen.iter().filter(|s| !store::has_ended(s)).collect();
     for s in &unended {
-        eprintln!(
+        say!(
             "bbx: warning: `{}` has no end record: it may still be recording in another terminal",
             s.id
         );
@@ -47,13 +47,13 @@ pub fn remove(sessions_dir: &Path, queries: &[String], yes: bool) -> Result<()> 
         }
         let prompt = prompt_text(&chosen);
         if !confirm(&prompt, &mut io::stdin().lock(), &mut io::stderr())? {
-            eprintln!("bbx: nothing deleted");
+            say!("bbx: nothing deleted");
             return Ok(());
         }
     }
     for s in &chosen {
         store::delete_session(sessions_dir, s)?;
-        eprintln!("bbx: deleted {}", s.id);
+        say!("bbx: deleted {}", s.id);
     }
     Ok(())
 }
