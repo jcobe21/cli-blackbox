@@ -170,8 +170,28 @@ full-screen programs (nano, vi, less) are noted instead of shown. Long
 output is trimmed to its start, the lines that look like errors or
 warnings, and its end; the full output stays in output.raw.
 
-The report is made on this machine, without an LLM, and is not redacted:
-it contains everything that was on screen. Check it before sharing.";
+The report is made on this machine, without an LLM.
+
+Secrets are redacted: tokens and keys in known formats (GitHub, GitLab,
+Slack, Stripe, Google, AWS, OpenAI, Anthropic, npm, JWTs, private key
+blocks), passwords in URLs and command lines (mysql -p..., sshpass -p,
+--password ...), values of password=, token=, secret=, api_key=,
+Authorization: headers and the like, and random-looking strings right
+after a word like key or token. Each is replaced with [REDACTED:<rule>],
+and the report says how many were replaced by which rule. Emails, IP
+addresses, host names, git hashes and UUIDs are kept. The rules can miss a
+secret with no known format or name: check the report before sharing.
+
+Only report.md is redacted. events.jsonl, output.raw and diffs/ keep
+everything exactly as recorded, so nothing is lost; don't share those.";
+
+const NO_REDACT_LONG_HELP: &str = "\
+Don't redact secrets: the report shows everything that was on screen,
+passwords and tokens included. It says so at the top.";
+
+const REDACT_PII_LONG_HELP: &str = "\
+Also redact email addresses and IPv4 addresses (127.x and 0.0.0.0 are
+kept). Host names are always kept.";
 
 const NOTE_LONG_ABOUT: &str = "\
 Add a note to the running session.
@@ -321,6 +341,12 @@ pub enum Command {
         /// Also have an LLM write up the report [not implemented yet].
         #[arg(long, value_enum)]
         llm: Option<LlmChoice>,
+        /// Show secrets as recorded instead of redacting them.
+        #[arg(long, long_help = NO_REDACT_LONG_HELP)]
+        no_redact: bool,
+        /// Also redact email and IPv4 addresses.
+        #[arg(long, long_help = REDACT_PII_LONG_HELP, conflicts_with = "no_redact")]
+        redact_pii: bool,
     },
 }
 
@@ -413,6 +439,7 @@ mod tests {
         );
         insta::assert_snapshot!("note_long_help", help(&["bbx", "note", "--help"]));
         insta::assert_snapshot!("attach_long_help", help(&["bbx", "attach", "--help"]));
+        insta::assert_snapshot!("report_long_help", help(&["bbx", "report", "--help"]));
     }
 
     #[test]
@@ -464,10 +491,33 @@ mod tests {
     }
 
     #[test]
+    fn report_redacts_unless_told_not_to() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Command::Report {
+                no_redact,
+                redact_pii,
+                ..
+            } => (no_redact, redact_pii),
+            other => panic!("unexpected command: {other:?}"),
+        };
+        assert_eq!(parse(&["bbx", "report", "x"]), (false, false));
+        assert_eq!(parse(&["bbx", "report", "x", "--no-redact"]), (true, false));
+        assert_eq!(
+            parse(&["bbx", "report", "x", "--redact-pii"]),
+            (false, true)
+        );
+        let both = Cli::try_parse_from(["bbx", "report", "x", "--no-redact", "--redact-pii"]);
+        assert_eq!(
+            both.unwrap_err().kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
+    }
+
+    #[test]
     fn report_parses_llm_flag() {
         let cli = Cli::try_parse_from(["bbx", "report", "abc", "--llm", "ollama"]).unwrap();
         match cli.command {
-            Command::Report { id, llm } => {
+            Command::Report { id, llm, .. } => {
                 assert_eq!(id, "abc");
                 assert_eq!(llm, Some(LlmChoice::Ollama));
             }

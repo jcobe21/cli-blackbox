@@ -365,6 +365,7 @@ mod tests {
             },
             entries,
             warnings: Vec::new(),
+            redaction: crate::report::Redaction::Off,
         }
     }
 

@@ -4,6 +4,7 @@ mod files;
 mod ipc;
 mod parser;
 mod recorder;
+mod redact;
 mod remove;
 mod report;
 mod store;
@@ -111,14 +112,28 @@ fn main() -> Result<()> {
             clap_complete::generate(shell, &mut command, "bbx", &mut script);
             ignore_closed_pipe(std::io::stdout().write_all(&script).map_err(Into::into))
         }
-        Command::Report { id, llm } => {
+        Command::Report {
+            id,
+            llm,
+            no_redact,
+            redact_pii,
+        } => {
             if llm.is_some() {
                 bail!("`--llm` is not implemented yet; `bbx report {id}` writes the report without it");
             }
             let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
             let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
             let session = store::resolve_session(&sessions, &id)?;
-            let path = report::write(&session, local)?;
+            // On unless the user explicitly opts out (privacy by default).
+            let redactor = (!no_redact).then(|| {
+                redact::Redactor::new(if redact_pii {
+                    redact::Scope::SecretsAndPii
+                } else {
+                    redact::Scope::Secrets
+                })
+            });
+            let (path, redaction) = report::write(&session, local, redactor)?;
+            eprintln!("{}", redaction.summary());
             eprintln!("bbx: report written to {}", path.display());
             Ok(())
         }

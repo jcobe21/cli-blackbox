@@ -2,6 +2,11 @@
 //!
 //! Loading (this file) is kept apart from rendering (`template.rs`) so the
 //! Markdown can be snapshot-tested from data built in memory.
+//!
+//! The pipeline is load → [`redact`] → render. Redaction runs on the loaded
+//! [`Session`], so on cleaned text (no escape code can hide a token) and on
+//! whole texts, before the template shortens commands or trims output:
+//! nothing the template cuts can split a secret in two (ADR 006).
 
 pub mod clean;
 pub mod compact;
@@ -15,6 +20,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use time::UtcOffset;
 
+use crate::redact::{Findings, Redactor, Scope};
 use crate::store::{self, EventKind, FileChange, Meta, SessionDir, Timestamp};
 use clean::CleanOutput;
 
@@ -35,6 +41,33 @@ pub struct Session {
     pub entries: Vec<Entry>,
     /// Problems with the recording itself, in plain words.
     pub warnings: Vec<String>,
+    /// Whether [`redact`] ran, so the report can say so.
+    pub redaction: Redaction,
+}
+
+/// What was done to hide secrets in a [`Session`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Redaction {
+    /// Shown as recorded (`--no-redact`).
+    Off,
+    /// [`redact`] ran with this scope and replaced `findings`.
+    On { scope: Scope, findings: Findings },
+}
+
+impl Redaction {
+    /// The one line `bbx report` prints to stderr, so the user sees what was
+    /// hidden without opening the report.
+    pub fn summary(&self) -> String {
+        match self {
+            Redaction::Off => {
+                "bbx: not redacted (--no-redact): check the report before sharing".to_string()
+            }
+            Redaction::On { findings, .. } if findings.is_empty() => {
+                "bbx: no secrets found to redact".to_string()
+            }
+            Redaction::On { findings, .. } => format!("bbx: redacted {findings}"),
+        }
+    }
 }
 
 /// One row of the timeline.
@@ -84,10 +117,20 @@ impl Command {
     }
 }
 
-/// Builds `report.md` for a session and returns its path. Rewritten on every
-/// run; written atomically so a reader never sees half a report.
-pub fn write(session: &SessionDir, local: UtcOffset) -> Result<PathBuf> {
-    let loaded = load(session)?;
+/// Builds `report.md` for a session and returns its path and what was
+/// redacted. `redactor` is `None` only on the user's explicit `--no-redact`.
+/// Rewritten on every run; written atomically so a reader never sees half a
+/// report. The session's own files are only read, never redacted: the
+/// recorder must not lose data (ADR 006).
+pub fn write(
+    session: &SessionDir,
+    local: UtcOffset,
+    redactor: Option<Redactor>,
+) -> Result<(PathBuf, Redaction)> {
+    let mut loaded = load(session)?;
+    if let Some(redactor) = redactor {
+        redact(&mut loaded, redactor);
+    }
     let markdown = template::render(&loaded, local);
     let path = session.path.join(REPORT_FILE);
     let tmp = session.path.join(format!("{REPORT_FILE}.tmp"));
@@ -95,7 +138,47 @@ pub fn write(session: &SessionDir, local: UtcOffset) -> Result<PathBuf> {
     file.write_all(markdown.as_bytes())?;
     file.sync_all()?;
     fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
-    Ok(path)
+    Ok((path, loaded.redaction))
+}
+
+/// Replaces secrets in every text of a loaded session that the report
+/// shows: title, folders, commands (also what "How to reproduce" repeats),
+/// whole outputs, notes, file paths and whole diffs. Done before rendering,
+/// because rendering shortens and trims, and a cut could leave part of a
+/// secret that no rule recognises any more.
+pub fn redact(session: &mut Session, redactor: Redactor) {
+    let mut found = Findings::default();
+    let mut clean = |text: &mut String| *text = redactor.redact_into(text, &mut found);
+    clean(&mut session.meta.title);
+    clean(&mut session.meta.cwd);
+    for entry in &mut session.entries {
+        match entry {
+            Entry::Command(c) => {
+                clean(&mut c.cmd);
+                clean(&mut c.cwd);
+                // As one text: a key block spans lines.
+                let mut output = c.output.lines.join("\n");
+                clean(&mut output);
+                c.output.lines = if output.is_empty() {
+                    Vec::new()
+                } else {
+                    output.split('\n').map(str::to_string).collect()
+                };
+                for f in &mut c.files {
+                    clean(&mut f.path);
+                }
+                if let Some((_, text)) = &mut c.diff {
+                    clean(text);
+                }
+            }
+            Entry::Note { text, .. } => clean(text),
+            Entry::Attachment { original_path, .. } => clean(original_path),
+        }
+    }
+    session.redaction = Redaction::On {
+        scope: redactor.scope(),
+        findings: found,
+    };
 }
 
 /// Reads a session directory into a [`Session`].
@@ -267,6 +350,7 @@ pub fn load_with(session: &SessionDir, lenient: bool) -> Result<Session> {
         meta,
         entries,
         warnings,
+        redaction: Redaction::Off,
     })
 }
 
@@ -332,12 +416,19 @@ impl OutputFile {
             return Ok(clean::clean(&self.read(offset, len)?));
         }
         let tail_len = MAX_CLEAN_BYTES - PART_HEAD_BYTES;
-        let head = clean::clean(&self.read(offset, PART_HEAD_BYTES)?);
-        let tail = clean::clean(&self.read(offset + len - tail_len, tail_len)?);
+        // Both parts are cut at line breaks, so no token is cut in two at
+        // the gap: half a token is no longer recognised by redaction.
+        let head_raw = self.read(offset, PART_HEAD_BYTES)?;
+        let head_raw = whole_lines_from_start(&head_raw);
+        let tail_raw = self.read(offset + len - tail_len, tail_len)?;
+        let tail_raw = whole_lines_to_end(&tail_raw);
+        let skipped = len - (head_raw.len() + tail_raw.len()) as u64;
+        let head = clean::clean(head_raw);
+        let tail = clean::clean(tail_raw);
         let mut lines = head.lines;
         lines.push(format!(
             "[… {} MiB of output not read for the report …]",
-            (len - MAX_CLEAN_BYTES).div_ceil(1024 * 1024)
+            skipped.div_ceil(1024 * 1024)
         ));
         lines.extend(tail.lines);
         Ok(CleanOutput {
@@ -357,6 +448,23 @@ impl OutputFile {
             .read_to_end(&mut buf)
             .context("reading output.raw")?;
         Ok(buf)
+    }
+}
+
+/// The start of `bytes` up to and including its last line break; nothing if
+/// it has none (one huge line is left out rather than cut).
+fn whole_lines_from_start(bytes: &[u8]) -> &[u8] {
+    match bytes.iter().rposition(|&b| b == b'\n') {
+        Some(i) => &bytes[..=i],
+        None => &[],
+    }
+}
+
+/// The end of `bytes` after its first line break; nothing if it has none.
+fn whole_lines_to_end(bytes: &[u8]) -> &[u8] {
+    match bytes.iter().position(|&b| b == b'\n') {
+        Some(i) => &bytes[i + 1..],
+        None => &[],
     }
 }
 
@@ -395,5 +503,54 @@ mod tests {
                 assert!(c.output.lines.is_empty(), "{c:?}");
             }
         }
+    }
+
+    #[test]
+    fn part_reads_keep_whole_lines() {
+        assert_eq!(whole_lines_from_start(b"a\nb\npart"), b"a\nb\n");
+        assert_eq!(whole_lines_from_start(b"no break"), b"");
+        assert_eq!(whole_lines_to_end(b"part\nb\nc"), b"b\nc");
+        assert_eq!(whole_lines_to_end(b"no break"), b"");
+    }
+
+    /// An output too big to clean whole is read as a head and a tail. A
+    /// token lying across either cut must not come out in part, where no
+    /// rule would recognise it.
+    #[test]
+    fn huge_output_cut_never_splits_a_secret() {
+        let token = format!("ghp_{}", "aB3dE6".repeat(6));
+        let len = MAX_CLEAN_BYTES + 3 * 1024 * 1024;
+        let tail_start = len - (MAX_CLEAN_BYTES - PART_HEAD_BYTES);
+        let mut raw = vec![b'x'; len as usize];
+        // A line break every 100 bytes, as a terminal sends them (`\r\n`).
+        for i in (99..raw.len()).step_by(100) {
+            raw[i - 1] = b'\r';
+            raw[i] = b'\n';
+        }
+        for cut in [PART_HEAD_BYTES, tail_start] {
+            let at = cut as usize - token.len() / 2;
+            // Its own line, with the cut in the middle of the token.
+            raw[at - 2..at].copy_from_slice(b"\r\n");
+            raw[at..at + token.len()].copy_from_slice(token.as_bytes());
+            raw[at + token.len()..at + token.len() + 2].copy_from_slice(b"\r\n");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.raw");
+        fs::write(&path, &raw).unwrap();
+        drop(raw);
+
+        let out = OutputFile::open(&path).unwrap().clean(0, len).unwrap();
+        let text = out.lines.join("\n");
+        assert!(text.contains("MiB of output not read for the report"));
+        for start in 0..=token.len() - 8 {
+            assert!(
+                !text.contains(&token[start..start + 8]),
+                "part of the token survived the cut"
+            );
+        }
+        // Also a speed check: with Unicode word boundaries this took ~1 min
+        // (the `…` of the gap line is non-ASCII), now about 2 s unoptimised.
+        let red = Redactor::default().redact(&text);
+        assert!(red.findings.is_empty(), "{}", red.findings);
     }
 }

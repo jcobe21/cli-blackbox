@@ -1,0 +1,1116 @@
+//! Secret redaction for anything that leaves the session folder (ADR 006).
+//!
+//! A [`Redactor`] takes text and gives it back with every secret it
+//! recognises replaced by `[REDACTED:<rule id>]`, plus a count of what it
+//! replaced per rule. The report uses it today; the LLM pass (M5) is meant
+//! to call the same API on everything it sends.
+//!
+//! Rules are regular expressions, applied one after the other, most specific
+//! first, so a GitHub token inside `GITHUB_TOKEN=...` is reported as a
+//! `github-token` and not as a generic assignment. Text already replaced is
+//! never matched again. Generic high-entropy strings are only redacted next
+//! to a word like `key` or `token`, so git SHAs, UUIDs and checksums in
+//! ordinary output survive: a report full of `[REDACTED]` is useless for
+//! debugging.
+//!
+//! Redact *cleaned* text (escape codes removed): colour codes in the middle
+//! of a token would otherwise hide it from the rules. Redact whole texts
+//! before trimming them: a private key block spans many lines.
+//!
+//! # Using it
+//!
+//! ```ignore
+//! let redactor = Redactor::new(Scope::Secrets); // or Redactor::default()
+//! let mut total = Findings::default();
+//! let safe = redactor.redact_into(&text, &mut total); // String, secrets replaced
+//! // ... once per piece of text, then:
+//! eprintln!("bbx: redacted {total}"); // "3 secrets (2 github-token, 1 url-password)"
+//! ```
+//!
+//! [`Redactor::redact`] gives the text and that text's [`Findings`] instead.
+//! Redacting is idempotent (placeholders are never matched again), so text
+//! already redacted can safely go through again. It never fails and never
+//! panics; it is pure, so any thread may call it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+/// What a [`Redactor`] looks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Scope {
+    /// Tokens, keys and passwords. Emails, IP addresses and host names are
+    /// kept, since a debugging report usually needs them.
+    #[default]
+    Secrets,
+    /// Secrets, plus email addresses and IPv4 addresses.
+    SecretsAndPii,
+}
+
+/// Replaces secrets in text. Cheap to create and to copy; the rules are
+/// compiled once per process.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Redactor {
+    scope: Scope,
+}
+
+/// Text after redaction, with what was replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redacted {
+    pub text: String,
+    pub findings: Findings,
+}
+
+/// How many replacements each rule made. Rule ids are stable: they appear
+/// in reports and in the `[REDACTED:<id>]` placeholders.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Findings {
+    by_rule: BTreeMap<&'static str, usize>,
+}
+
+impl Redactor {
+    pub fn new(scope: Scope) -> Self {
+        Self { scope }
+    }
+
+    pub fn scope(&self) -> Scope {
+        self.scope
+    }
+
+    /// Returns `text` with every secret the rules recognise replaced. The
+    /// result never contains a matched secret, even in part: a replacement
+    /// covers the whole value.
+    pub fn redact(&self, text: &str) -> Redacted {
+        let mut findings = Findings::default();
+        let mut current = text.to_string();
+        for rule in RULES.iter() {
+            if rule.pii && self.scope != Scope::SecretsAndPii {
+                continue;
+            }
+            if let Some(changed) = rule.apply(&current, &mut findings) {
+                current = changed;
+            }
+        }
+        Redacted {
+            text: current,
+            findings,
+        }
+    }
+
+    /// [`Redactor::redact`] for callers that redact many texts and report
+    /// one total (the report, the LLM prompt): adds this text's findings to
+    /// `total` and returns the redacted text.
+    pub fn redact_into(&self, text: &str, total: &mut Findings) -> String {
+        let out = self.redact(text);
+        total.merge(&out.findings);
+        out.text
+    }
+}
+
+impl Findings {
+    /// Total number of replacements.
+    pub fn total(&self) -> usize {
+        self.by_rule.values().sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_rule.is_empty()
+    }
+
+    /// Replacements per rule id, most frequent first (then by id), so
+    /// summaries are stable.
+    pub fn by_rule(&self) -> Vec<(&'static str, usize)> {
+        let mut rows: Vec<_> = self.by_rule.iter().map(|(id, n)| (*id, *n)).collect();
+        rows.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        rows
+    }
+
+    /// Adds another text's findings, for a total over many texts.
+    pub fn merge(&mut self, other: &Findings) {
+        for (id, n) in &other.by_rule {
+            *self.by_rule.entry(id).or_default() += n;
+        }
+    }
+
+    /// True if a PII rule (email, IP address) made a replacement, so a
+    /// summary doesn't call an email address a "secret".
+    fn has_pii(&self) -> bool {
+        RULES
+            .iter()
+            .any(|r| r.pii && self.by_rule.contains_key(r.id))
+    }
+}
+
+/// `3 secrets (2 github-token, 1 url-password)`, or `no secrets`.
+impl fmt::Display for Findings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let total = self.total();
+        let noun = match (self.has_pii(), total) {
+            (true, 1) => "item",
+            (true, _) => "items",
+            (false, 1) => "secret",
+            (false, _) => "secrets",
+        };
+        if total == 0 {
+            return write!(f, "no {noun}");
+        }
+        let parts: Vec<String> = self
+            .by_rule()
+            .iter()
+            .map(|(id, n)| format!("{n} {id}"))
+            .collect();
+        write!(f, "{total} {noun} ({})", parts.join(", "))
+    }
+}
+
+/// The text that replaces a secret found by rule `id`.
+pub fn placeholder(id: &str) -> String {
+    format!("[REDACTED:{id}]")
+}
+
+const PLACEHOLDER_START: &str = "[REDACTED:";
+
+// ---- rules ---------------------------------------------------------------
+
+/// A rule before compiling. The part replaced is the named group `s` (or
+/// `s2`, `s3`, whichever took part in the match), else the whole match:
+/// `https://user:[REDACTED:url-password]@host` keeps the user and host.
+struct Spec {
+    id: &'static str,
+    /// Off unless the scope includes PII.
+    pii: bool,
+    pattern: String,
+    /// Second look at the part to replace, for what a regex can't say
+    /// (entropy, "not a `$VARIABLE`").
+    check: fn(&str) -> bool,
+}
+
+struct Rule {
+    id: &'static str,
+    pii: bool,
+    regex: Regex,
+    check: fn(&str) -> bool,
+}
+
+/// Groups that hold the secret, by preference. Alternatives of one pattern
+/// (quoted or not) need different names.
+const SECRET_GROUPS: &[&str] = &["s", "s2", "s3"];
+
+impl Rule {
+    /// The text with this rule's matches replaced, or `None` if nothing
+    /// matched (the common case, so no copy is made).
+    fn apply(&self, text: &str, findings: &mut Findings) -> Option<String> {
+        let mut out = String::new();
+        let mut last = 0;
+        for caps in self.regex.captures_iter(text) {
+            let Some(m) = SECRET_GROUPS
+                .iter()
+                .find_map(|g| caps.name(g))
+                .or_else(|| caps.get(0))
+            else {
+                continue;
+            };
+            let secret = m.as_str();
+            if secret.is_empty() || secret.starts_with(PLACEHOLDER_START) || !(self.check)(secret) {
+                continue;
+            }
+            out.push_str(&text[last..m.start()]);
+            out.push_str(&placeholder(self.id));
+            last = m.end();
+            *findings.by_rule.entry(self.id).or_default() += 1;
+        }
+        if last == 0 {
+            return None;
+        }
+        out.push_str(&text[last..]);
+        Some(out)
+    }
+}
+
+/// End of a key name that holds a password: `password`, `DB_PASSWORD`,
+/// `dbPassword`, `passwd`, `passphrase`, `pass`/`DB_PASS` (but not
+/// `bypass`), then an optional closing quote (JSON).
+const PASSWORD_KEY: &str =
+    r#"(?:\b[A-Za-z0-9_.-]*(?:password|passwd|passphrase)|\b(?:[A-Za-z0-9.-]*[_.-])?pass)\b["']?"#;
+/// End of a key name that holds a token or key: `token`, `GITHUB_TOKEN`,
+/// `client_secret`, `api_key`, `apiKey`, `x-api-key`, `SECRET_KEY`. It must
+/// *end* the name, so `tokenizer`, `max_tokens` and `secretName` don't count.
+const SECRET_KEY: &str = r#"\b[A-Za-z0-9_.-]*(?:secret|token|(?:api|access|secret|private|signing|encryption|master|auth|account|client|app|license|service)[_.-]?key|apikey)\b["']?"#;
+/// A looser secret-ish word for the entropy rule: `key`, `FOO_KEY`,
+/// `apiKey`, `session id`, `sig`. A prefix must end in `_ . -` or be
+/// camelCase, so `monkey`, `hotkey` and `keyboard` don't count.
+const ENTROPY_KEY: &str = concat!(
+    r#"\b(?:(?:[A-Za-z0-9]*[_.-])*(?i:key|token|secret|password|passwd|passphrase|pass|auth|credentials?|cred|cookie|session(?:[ _-]?id)?|sid|signature|sig|salt|pat)"#,
+    r#"|[a-z][A-Za-z0-9]*(?:Key|Token|Secret|Password|Passwd|Pass|Auth|Credentials?|Cookie|Session(?:Id|ID)?|Signature|Sig|Salt))\b["']?"#
+);
+
+/// `=`, `:=` or `=>`, then a value: quoted (the inside is replaced) or a
+/// bare word up to a space, quote, `,`, `;`, `&` or `|`.
+const ASSIGN_VALUE: &str = r#"[ \t]*(?:=>|:=|=)[ \t]*(?:"(?P<s>[^"\n]*)"|'(?P<s2>[^'\n]*)'|(?P<s3>[^\s"'`,;&|=][^\s"'`,;&|]*))"#;
+/// `:` then a value. Unquoted values only count at the end of the line
+/// (comments allowed), because `passwd: all authentication tokens updated`
+/// is a message, while `Password: hunter2` and YAML's `password: x` aren't.
+const COLON_VALUE: &str = r#"[ \t]*:[ \t]*(?:"(?P<s>[^"\n]*)"|'(?P<s2>[^'\n]*)'|(?P<s3>[^\s"'`,;&|]+)[ \t]*(?:#[^\n]*)?$)"#;
+
+const BEGIN_KEY: &str = r"-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----";
+const END_KEY: &str = r"-----END[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----";
+
+/// Shorthand for the table below.
+fn spec(id: &'static str, pattern: impl Into<String>, check: fn(&str) -> bool) -> Spec {
+    Spec {
+        id,
+        pii: false,
+        pattern: pattern.into(),
+        check,
+    }
+}
+
+/// Every rule, in the order applied: specific formats first, then
+/// command-line flags and assignments, then the generic entropy rule, then
+/// PII.
+fn specs() -> Vec<Spec> {
+    vec![
+        // A whole key block. Without an END (output cut short, `head id_rsa`)
+        // everything to the end of the text goes: the rest is key material.
+        spec(
+            "private-key",
+            format!(r"(?s){BEGIN_KEY}.*?(?:{END_KEY}|\z)"),
+            always,
+        ),
+        // The end of a block whose start isn't in this text (`tail id_rsa`):
+        // the key lines just above its END.
+        spec(
+            "private-key",
+            format!(r"(?m)(?:^[ \t+]*[A-Za-z0-9+/=]{{16,}}[ \t]*\r?\n)+[ \t+]*{END_KEY}"),
+            always,
+        ),
+        spec(
+            "aws-access-key",
+            r"\b(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA|AGPA|AIDA|AIPA|ANPA|ANVA|AROA|APKA)[A-Z0-9]{16}\b",
+            always,
+        ),
+        // Secret keys are 40 base64 characters with nothing to recognise
+        // them by, so only next to their name, or echoed by `aws configure`.
+        spec(
+            "aws-secret-key",
+            r#"(?i)(?:aws_?secret_?(?:access_?)?key|secret_?access_?key)["']?[ \t]*(?:=>|[:=])[ \t]*["']?(?P<s>[A-Za-z0-9/+=]{40,})"#,
+            always,
+        ),
+        spec(
+            "aws-secret-key",
+            r"(?i)aws secret access key \[[^\]\n]*\]:[ \t]*(?P<s>\S+)",
+            always,
+        ),
+        spec(
+            "github-token",
+            r"\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b",
+            always,
+        ),
+        spec(
+            "gitlab-token",
+            r"\bgl(?:pat|ptt|dt|rt)-[A-Za-z0-9_-]{20,}",
+            always,
+        ),
+        spec("slack-token", r"\bxox[abposre]-[A-Za-z0-9-]{10,}", always),
+        spec(
+            "slack-webhook",
+            r"https://hooks\.slack\.com/(?:services|workflows)/(?P<s>[A-Za-z0-9/_-]{20,})",
+            always,
+        ),
+        spec(
+            "stripe-key",
+            r"\b(?:(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|whsec_[A-Za-z0-9]{24,})",
+            always,
+        ),
+        spec("google-api-key", r"\bAIza[0-9A-Za-z_-]{35}", always),
+        // Before `openai-key`, which would also match `sk-ant-…`.
+        spec("anthropic-key", r"\bsk-ant-[A-Za-z0-9_-]{20,}", always),
+        spec(
+            "openai-key",
+            r"\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{20,}",
+            letters_and_digits,
+        ),
+        spec(
+            "jwt",
+            r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*",
+            always,
+        ),
+        spec("npm-token", r"\bnpm_[A-Za-z0-9]{36}\b", always),
+        // `scheme://user:pass@host` keeps the user and host. The password
+        // runs to the last `@` before the path, so `p@ss` goes whole.
+        spec(
+            "url-password",
+            r"\b[A-Za-z][A-Za-z0-9+.-]*://[^\s:/?#@\[\]]+:(?P<s>[^\s/?#]+)@",
+            is_value,
+        ),
+        spec(
+            "auth-header",
+            r#"(?i)\b(?:proxy-)?authorization["']?[ \t]*[:=][ \t]*["']?(?:(?:bearer|basic|token|digest|negotiate|apikey)[ \t]+)?(?P<s>[^\s"']+)"#,
+            not_auth_scheme,
+        ),
+        // `Bearer <token>` without its header (logs, cut `curl -v` lines).
+        spec(
+            "auth-header",
+            r"(?i)\bbearer[ \t]+(?P<s>[A-Za-z0-9._~+/-]{16,}=*)",
+            is_value,
+        ),
+        // `mysql -pSECRET`: only attached, since `mysql -p db` prompts and
+        // `db` is the database. Other programs use `-p` for ports and paths.
+        spec(
+            "cli-password",
+            r"\b(?:mysql|mariadb|mysqldump|mysqladmin|mysqlcheck|mysqlimport|mysqlshow|mysqlpump|mysqlsh|mariadb-dump|mariadb-admin)\b[^\n;&|]*?[ \t]-p(?P<s>[^\s;&|]+)",
+            is_value,
+        ),
+        spec(
+            "cli-password",
+            r"\bsshpass\b[^\n;&|]*?[ \t]-p[ \t]*(?P<s>[^\s;&|]+)",
+            is_value,
+        ),
+        spec(
+            "cli-password",
+            r"\b(?:docker|podman|buildah|skopeo|helm(?:[ \t]+registry)?)[ \t]+login\b[^\n;&|]*?[ \t]-p[ \t]*(?P<s>[^\s;&|]+)",
+            is_value,
+        ),
+        spec(
+            "cli-password",
+            r"\bredis-cli\b[^\n;&|]*?[ \t]-a[ \t]+(?P<s>[^\s;&|]+)",
+            is_value,
+        ),
+        spec(
+            "cli-password",
+            r"\bcurl\b[^\n;&|]*?[ \t](?:-u|--user)(?:[ \t]+|=)?[^\s:;&|]+:(?P<s>[^\s;&|]+)",
+            is_value,
+        ),
+        // `--password x`, `--db-password=x`, `--token x`, `-passin pass:x`.
+        // A following option (`--password --user x`) isn't a value.
+        spec(
+            "cli-password",
+            r"(?i)(?:^|[ \t])--?(?:[a-z0-9]+-)*(?:password|passwd|passphrase|pass|passin|passout|token|secret|api-?key|access-?key|secret-?key)(?:[ \t]+|=)(?P<s>[^\s;&|]+)",
+            flag_value,
+        ),
+        spec(
+            "password-assignment",
+            format!("(?i){PASSWORD_KEY}{ASSIGN_VALUE}"),
+            is_value,
+        ),
+        spec(
+            "password-assignment",
+            format!("(?im){PASSWORD_KEY}{COLON_VALUE}"),
+            is_value,
+        ),
+        spec(
+            "secret-assignment",
+            format!("(?i){SECRET_KEY}{ASSIGN_VALUE}"),
+            secret_value,
+        ),
+        spec(
+            "secret-assignment",
+            format!("(?im){SECRET_KEY}{COLON_VALUE}"),
+            secret_value,
+        ),
+        // `<password>x</password>` in XML configs (Maven's settings.xml).
+        spec(
+            "secret-assignment",
+            r"(?i)<(?:[A-Za-z0-9_:-]*(?:password|passwd|secret|token|api_?key))>(?P<s>[^<\n]+)</",
+            is_value,
+        ),
+        // A random-looking word right after a secret-ish word: `API key:
+        // Zx8Qp2…`, `FOO_KEY=…`, `session id 3fa9…`. The entropy check and
+        // the keyword together keep SHAs and UUIDs in plain output.
+        spec(
+            "high-entropy",
+            format!(
+                r#"{ENTROPY_KEY}(?:[ \t]*(?:=>|:=|[:=])[ \t]*|[ \t]+(?:(?:is|was)[ \t]*:?[ \t]*)?)["']?(?P<s>[A-Za-z0-9+/_=~-]{{20,}})"#
+            ),
+            high_entropy,
+        ),
+        Spec {
+            pii: true,
+            ..spec(
+                "email",
+                r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b",
+                always,
+            )
+        },
+        Spec {
+            pii: true,
+            ..spec(
+                "ipv4",
+                r"\b(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\b",
+                not_local_ip,
+            )
+        },
+    ]
+}
+
+/// Compiles a rule pattern with ASCII word boundaries. A Unicode `\b`
+/// stops the regex crate's fast engine on any non-ASCII text (one `…` or
+/// `é` is enough), and the slow fallback took ~1 min per 8 MiB of output.
+/// Secrets and key names are ASCII, so nothing is lost.
+fn compile(pattern: &str) -> Result<Regex, regex::Error> {
+    Regex::new(&pattern.replace(r"\b", r"(?-u:\b)"))
+}
+
+static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
+    specs()
+        .into_iter()
+        .map(|spec| Rule {
+            id: spec.id,
+            pii: spec.pii,
+            // The patterns are fixed, and the `every_pattern_compiles` test
+            // builds each one, so this can't fail at run time.
+            regex: compile(&spec.pattern).expect("built-in redaction pattern compiles"),
+            check: spec.check,
+        })
+        .collect()
+});
+
+// ---- checks --------------------------------------------------------------
+
+fn always(_: &str) -> bool {
+    true
+}
+
+/// False for things that stand for a value rather than being one: a
+/// `$VARIABLE`, `$(command)`, a template, a mask, a placeholder or a
+/// keyword. `password=$DB_PASS` shows how the secret got there, which is
+/// useful in a report and not a leak.
+fn is_value(v: &str) -> bool {
+    let v = v.trim();
+    if v.is_empty() {
+        return false;
+    }
+    let env_ref = v
+        .strip_prefix("${")
+        .and_then(|r| r.strip_suffix('}'))
+        .or_else(|| v.strip_prefix('$'))
+        .is_some_and(|name| {
+            !name.is_empty()
+                && name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        });
+    let template = v.starts_with("$(") || v.starts_with("{{") || v.starts_with("${{");
+    let mask = v.chars().all(|c| matches!(c, '*' | '•' | '●'));
+    let placeholder = v.starts_with('<') && v.ends_with('>');
+    // `(using password: YES)` is MySQL saying whether one was given.
+    let word = v.strip_suffix(')').unwrap_or(v);
+    let keyword = [
+        "null",
+        "none",
+        "nil",
+        "true",
+        "false",
+        "undefined",
+        "yes",
+        "no",
+    ]
+    .iter()
+    .any(|k| word.eq_ignore_ascii_case(k));
+    !(env_ref || template || mask || placeholder || keyword)
+}
+
+/// [`is_value`], and not a short number: `token: 3` and `secret=0` are
+/// counts and flags, not credentials.
+fn secret_value(v: &str) -> bool {
+    is_value(v) && !(v.len() < 8 && v.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The value after `--password`: not another option.
+fn flag_value(v: &str) -> bool {
+    is_value(v) && !v.starts_with('-')
+}
+
+/// `Authorization: Bearer` with nothing after it has no credential.
+fn not_auth_scheme(v: &str) -> bool {
+    let schemes = ["bearer", "basic", "token", "digest", "negotiate", "apikey"];
+    is_value(v) && !schemes.iter().any(|s| v.eq_ignore_ascii_case(s))
+}
+
+fn letters_and_digits(v: &str) -> bool {
+    v.chars().any(|c| c.is_ascii_digit()) && v.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// Bits of Shannon entropy per character. A random 20-character base62
+/// string scores about 4; words and paths score lower.
+fn entropy(v: &str) -> f64 {
+    let mut counts: BTreeMap<char, usize> = BTreeMap::new();
+    for c in v.chars() {
+        *counts.entry(c).or_default() += 1;
+    }
+    let len = v.chars().count() as f64;
+    counts
+        .values()
+        .map(|&n| {
+            let p = n as f64 / len;
+            -p * p.log2()
+        })
+        .sum()
+}
+
+/// Minimum [`entropy`] for the generic rule. Measured: random hex and
+/// base64 tokens of 20+ characters score 3.8–4.3, a run like `aaaa…1`
+/// under 1. Identifiers made of words score 3.5–3.9 too
+/// (`node20-linux-x64-cache`), so [`made_of_words`] sorts those out.
+const MIN_ENTROPY: f64 = 3.5;
+
+/// Looks random: letters and digits mixed, high entropy, not a path, not
+/// a name made of words.
+fn high_entropy(v: &str) -> bool {
+    is_value(v)
+        && !v.starts_with(['/', '~'])
+        && letters_and_digits(v)
+        && entropy(v) >= MIN_ENTROPY
+        && !made_of_words(v)
+}
+
+/// Two or more parts of 4+ letters between `-`, `_` or `.`:
+/// `build_2026_release_candidate`, `version-2026-10-21-release`. A random
+/// token rarely has even one.
+fn made_of_words(v: &str) -> bool {
+    v.split(['-', '_', '.'])
+        .filter(|part| part.len() >= 4 && part.chars().all(|c| c.is_ascii_alphabetic()))
+        .count()
+        >= 2
+}
+
+/// Loopback and "any" addresses identify nobody.
+fn not_local_ip(v: &str) -> bool {
+    !(v.starts_with("127.") || v == "0.0.0.0")
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    fn secrets(text: &str) -> String {
+        Redactor::new(Scope::Secrets).redact(text).text
+    }
+
+    fn with_pii(text: &str) -> String {
+        Redactor::new(Scope::SecretsAndPii).redact(text).text
+    }
+
+    /// Asserts `text` comes out as `want`, so each rule's exact cut is
+    /// visible in the test.
+    #[track_caller]
+    fn redacts(text: &str, want: &str) {
+        assert_eq!(secrets(text), want, "input: {text}");
+    }
+
+    #[track_caller]
+    fn keeps(text: &str) {
+        let out = Redactor::new(Scope::Secrets).redact(text);
+        assert_eq!(out.text, text, "should be kept: {text}");
+        assert!(out.findings.is_empty());
+    }
+
+    // Fake secrets in real formats, built at run time so secret scanners
+    // don't flag this file.
+    fn ghp() -> String {
+        format!("ghp_{}", "aB3dE6".repeat(6))
+    }
+
+    #[test]
+    fn every_pattern_compiles() {
+        let specs = specs();
+        for spec in &specs {
+            assert!(compile(&spec.pattern).is_ok(), "{}", spec.id);
+        }
+        assert_eq!(RULES.len(), specs.len());
+    }
+
+    #[test]
+    fn private_key_blocks() {
+        let block = "-----BEGIN OPENSSH PRIVATE KEY-----\n\
+                     b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQ\n\
+                     AAAAMwAAAAtzc2gtZWQyNTUxOQAAACBVdGhlc2VhcmU\n\
+                     -----END OPENSSH PRIVATE KEY-----";
+        redacts(
+            &format!("$ cat id\n{block}\ndone"),
+            "$ cat id\n[REDACTED:private-key]\ndone",
+        );
+        // RSA, PKCS#8 encrypted, PGP.
+        for kind in [
+            "RSA PRIVATE KEY",
+            "ENCRYPTED PRIVATE KEY",
+            "PGP PRIVATE KEY BLOCK",
+        ] {
+            let text = format!("-----BEGIN {kind}-----\nMIIEow\n-----END {kind}-----");
+            redacts(&text, "[REDACTED:private-key]");
+        }
+        // Cut short: everything after BEGIN goes.
+        redacts(
+            "key:\n-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\nqwerty",
+            "key:\n[REDACTED:private-key]",
+        );
+        // Only the end: the key lines above it go.
+        redacts(
+            "kept line\nMIIEowIBAAKCAQEAx5\nZm9vYmFyYmF6cXV4cXV1\n-----END RSA PRIVATE KEY-----\nafter",
+            "kept line\n[REDACTED:private-key]\nafter",
+        );
+        // In a diff, lines start with `+`.
+        redacts(
+            "+-----BEGIN PRIVATE KEY-----\n+MIIEvQIBADANBgkq\n+-----END PRIVATE KEY-----\n",
+            "+[REDACTED:private-key]\n",
+        );
+        keeps("-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0B\n-----END PUBLIC KEY-----");
+        keeps("-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIE\n-----END CERTIFICATE-----");
+    }
+
+    #[test]
+    fn aws_keys() {
+        redacts(
+            "AWS Access Key ID [None]: AKIAIOSFODNN7EXAMPLE",
+            "AWS Access Key ID [None]: [REDACTED:aws-access-key]",
+        );
+        redacts(
+            "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "aws_secret_access_key = [REDACTED:aws-secret-key]",
+        );
+        redacts(
+            "AWS Secret Access Key [None]: wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+            "AWS Secret Access Key [None]: [REDACTED:aws-secret-key]",
+        );
+        redacts(
+            r#"{"SecretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}"#,
+            r#"{"SecretAccessKey": "[REDACTED:aws-secret-key]"}"#,
+        );
+        // Too short, or lowercase: not a key id.
+        keeps("AKIA1234 and akiaiosfodnn7example");
+        // A bare 40-character string with no name next to it.
+        keeps("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY");
+    }
+
+    #[test]
+    fn github_gitlab_slack_stripe_google() {
+        let t = ghp();
+        redacts(
+            &format!("remote: {t} ok"),
+            "remote: [REDACTED:github-token] ok",
+        );
+        for prefix in ["gho_", "ghs_", "ghu_", "ghr_"] {
+            redacts(
+                &format!("{prefix}{}", "x9".repeat(18)),
+                "[REDACTED:github-token]",
+            );
+        }
+        redacts(
+            &format!("github_pat_{}_{}", "11ABCDE".repeat(3), "z".repeat(59)),
+            "[REDACTED:github-token]",
+        );
+        keeps("ghp_short and gh_pages");
+
+        redacts(
+            &format!("glpat-{}", "Ab1-".repeat(5)),
+            "[REDACTED:gitlab-token]",
+        );
+        keeps("glpat-short");
+
+        redacts(
+            &format!("xoxb-{}-{}", "1234567890", "AbCdEf123456"),
+            "[REDACTED:slack-token]",
+        );
+        redacts(
+            &format!(
+                "https://hooks.slack.com/services/T0{}/B0{}/{}",
+                "A".repeat(8),
+                "B".repeat(8),
+                "c".repeat(24)
+            ),
+            "https://hooks.slack.com/services/[REDACTED:slack-webhook]",
+        );
+
+        redacts(
+            &format!("sk_live_{}", "Zx8Qp2Lm4Vn7Rt1Ks9Wd"),
+            "[REDACTED:stripe-key]",
+        );
+        redacts(
+            &format!("rk_live_{}", "a1".repeat(12)),
+            "[REDACTED:stripe-key]",
+        );
+        // Publishable keys are meant to be public.
+        keeps(&format!("pk_live_{}", "a1".repeat(12)));
+
+        redacts(
+            &format!("key=AIza{}", "Sy".repeat(17) + "A"),
+            "key=[REDACTED:google-api-key]",
+        );
+    }
+
+    #[test]
+    fn llm_keys_jwt_npm() {
+        redacts(
+            &format!(
+                "ANTHROPIC_API_KEY={}",
+                "sk-ant-api03-".to_string() + &"Ab9_".repeat(20)
+            ),
+            "ANTHROPIC_API_KEY=[REDACTED:anthropic-key]",
+        );
+        redacts(
+            &format!("sk-proj-{}", "T3BlbkFJ".repeat(6)),
+            "[REDACTED:openai-key]",
+        );
+        redacts(
+            &format!("sk-{}", "a1B2c3".repeat(8)),
+            "[REDACTED:openai-key]",
+        );
+        // Hyphenated words aren't keys.
+        keeps("ask-for-review-and-merge-it-later and task-runner-configuration");
+
+        let jwt = format!(
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.{}",
+            "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+        );
+        redacts(&format!("token: {jwt}"), "token: [REDACTED:jwt]");
+        redacts(
+            &format!("//registry.npmjs.org/:_authToken=npm_{}", "a1B2".repeat(9)),
+            "//registry.npmjs.org/:_authToken=[REDACTED:npm-token]",
+        );
+    }
+
+    #[test]
+    fn url_passwords_keep_user_and_host() {
+        redacts(
+            "git clone https://user:hunter2@git.example.com/r.git",
+            "git clone https://user:[REDACTED:url-password]@git.example.com/r.git",
+        );
+        redacts(
+            "postgres://admin:p@ss:w0rd@db1:5432/app",
+            "postgres://admin:[REDACTED:url-password]@db1:5432/app",
+        );
+        redacts(
+            "a=http://u:x@h1/ b=http://v:y@h2/",
+            "a=http://u:[REDACTED:url-password]@h1/ b=http://v:[REDACTED:url-password]@h2/",
+        );
+        // A variable reference shows how it was done and is no secret.
+        keeps("https://oauth2:${CI_JOB_TOKEN}@gitlab.example.com/x.git");
+        keeps("http://localhost:8080/api?user=a@b.c");
+        keeps("ssh://git@github.com:22/org/repo.git");
+        keeps("git@github.com:org/repo.git");
+    }
+
+    #[test]
+    fn authorization_headers() {
+        redacts(
+            "> Authorization: Bearer abc.def-ghi",
+            "> Authorization: Bearer [REDACTED:auth-header]",
+        );
+        redacts(
+            "curl -H 'Authorization: Basic dXNlcjpwYXNz' x",
+            "curl -H 'Authorization: Basic [REDACTED:auth-header]' x",
+        );
+        redacts(
+            "sent bearer AbCdEfGhIjKlMnOpQrSt",
+            "sent bearer [REDACTED:auth-header]",
+        );
+        keeps(r#"curl -H "Authorization: Bearer $TOKEN" x"#);
+        keeps("Authorization: Bearer");
+        keeps("the bearer of bad news");
+    }
+
+    #[test]
+    fn command_line_passwords() {
+        redacts(
+            "mysql -u root -pS3cret! mydb",
+            "mysql -u root -p[REDACTED:cli-password] mydb",
+        );
+        // `-p` alone prompts; the next word is the database.
+        keeps("mysql -u root -p mydb");
+        keeps("mysql -h db -P 3306 -u root -p");
+        // Other programs use -p for other things.
+        keeps("mkdir -p build/out && ssh -p 2222 host");
+        redacts(
+            "sshpass -p 'hunter2' ssh host",
+            "sshpass -p [REDACTED:cli-password] ssh host",
+        );
+        redacts(
+            "sshpass -phunter2 ssh -p 22 host",
+            "sshpass -p[REDACTED:cli-password] ssh -p 22 host",
+        );
+        redacts(
+            "docker login -u me -p hunter2 registry.example.com",
+            "docker login -u me -p [REDACTED:cli-password] registry.example.com",
+        );
+        redacts(
+            "redis-cli -h r -a hunter2 ping",
+            "redis-cli -h r -a [REDACTED:cli-password] ping",
+        );
+        redacts(
+            "curl -u admin:hunter2 https://x",
+            "curl -u admin:[REDACTED:cli-password] https://x",
+        );
+        redacts(
+            "tool --password hunter2 --db-password=x2 --token abc",
+            "tool --password [REDACTED:cli-password] --db-password=[REDACTED:cli-password] \
+             --token [REDACTED:cli-password]",
+        );
+        redacts(
+            "openssl rsa -in k.pem -passin pass:hunter2",
+            "openssl rsa -in k.pem -passin [REDACTED:cli-password]",
+        );
+        keeps("docker login --password-stdin < pw && tool --token-file t --bypass x");
+        keeps("psql --password --user me");
+        keeps("docker run -u 1000:1000 img");
+    }
+
+    #[test]
+    fn assignments() {
+        redacts(
+            "password=hunter2",
+            "password=[REDACTED:password-assignment]",
+        );
+        redacts(
+            "export DB_PASSWORD='a b c'",
+            "export DB_PASSWORD='[REDACTED:password-assignment]'",
+        );
+        redacts(
+            r#"{"user": "me", "password": "hunter2", "x": 1}"#,
+            r#"{"user": "me", "password": "[REDACTED:password-assignment]", "x": 1}"#,
+        );
+        redacts(
+            "  passwd: hunter2  # old one",
+            "  passwd: [REDACTED:password-assignment]  # old one",
+        );
+        redacts(
+            "MYSQL_PASS=hunter2",
+            "MYSQL_PASS=[REDACTED:password-assignment]",
+        );
+        redacts(
+            "export FOO_TOKEN=abc123def",
+            "export FOO_TOKEN=[REDACTED:secret-assignment]",
+        );
+        redacts(
+            "client_secret: s3cr3t-value",
+            "client_secret: [REDACTED:secret-assignment]",
+        );
+        redacts(
+            "?api_key=abc123&page=2",
+            "?api_key=[REDACTED:secret-assignment]&page=2",
+        );
+        redacts(
+            "X-Auth-Token: 1a2b3c4d5e",
+            "X-Auth-Token: [REDACTED:secret-assignment]",
+        );
+        redacts(
+            "<password>hunter2</password>",
+            "<password>[REDACTED:secret-assignment]</password>",
+        );
+        // Prompts with nothing typed after them (input isn't echoed).
+        keeps("Password: ");
+        keeps("[sudo] password for user: ");
+        keeps("Enter passphrase for key '/home/user/.ssh/id_ed25519':");
+        keeps("Password:\nLast login: Mon Oct 20");
+        // Messages that happen to follow a colon.
+        keeps("passwd: all authentication tokens updated successfully.");
+        keeps("passwd: password updated successfully");
+        keeps(
+            "ERROR 1045 (28000): Access denied for user 'root'@'localhost' (using password: YES)",
+        );
+        keeps("Access denied (using password: NO)");
+        // Not secrets.
+        keeps("password=$DB_PASS token=${GITHUB_TOKEN} secret=$(cat s.txt)");
+        keeps("max_tokens=4096 tokenizer: bert-base-uncased bypass=1");
+        keeps("token: 3\nsecret: true\npassword: null\npassword=\"\"");
+        keeps("if password == other: and password != x");
+        keeps("password_hash: x secretName: tls");
+        keeps("PWD=/home/user OLDPWD=/tmp");
+    }
+
+    #[test]
+    fn high_entropy_only_next_to_a_keyword() {
+        redacts(
+            "Your API key is: Zx8Qp2Lm4Vn7Rt1Ks9Wd",
+            "Your API key is: [REDACTED:high-entropy]",
+        );
+        redacts(
+            "STRIPE_KEY=Zx8Qp2Lm4Vn7Rt1Ks9Wd3",
+            "STRIPE_KEY=[REDACTED:high-entropy]",
+        );
+        redacts(
+            "session id 3fa9c1d2e8b74a6f9e0d",
+            "session id [REDACTED:high-entropy]",
+        );
+        // Low entropy or no digits: a name, not a secret.
+        keeps("key: configuration_management_layer");
+        keeps("primary key aaaaaaaaaaaaaaaaaaaaaaaaaaaa1");
+        keeps("key: /home/user/.ssh/id_ed25519_work2026");
+        keeps("keyboard_layout_configuration_v2 and monkey 3fa9c1d2e8b74a6f9e0d");
+        keeps("cache key: node20-linux-x64-cache\nkey=build_2026_release_candidate");
+    }
+
+    #[test]
+    fn ordinary_output_survives() {
+        keeps("commit 3f2a9c1d2e8b74a6f9e0d1c2b3a4f5e6d7c8b9a0\nAuthor: Juan <user@example.com>");
+        keeps("[main 3f2a9c1] fix the build");
+        keeps("id: 550e8400-e29b-41d4-a716-446655440000");
+        keeps("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  empty.txt");
+        keeps("Digest: sha256:9b2c4d1a5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b");
+        keeps("integrity sha512-Zx8Qp2Lm4Vn7Rt1Ks9Wd3Zx8Qp2Lm4Vn7Rt1Ks9Wd3==");
+        let png = format!(
+            "<img src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4{}\">",
+            "2mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg".repeat(20)
+        );
+        keeps(&png);
+        keeps("PING 10.0.0.1 (10.0.0.1) 56(84) bytes of data.");
+        keeps("ssh user@lab-pc.example.org; mail user@example.com");
+        keeps("Connecting to github.com (140.82.121.3:443)");
+        keeps("--- a/etc/nginx/nginx.conf\n+++ b/etc/nginx/nginx.conf\n@@ -1,2 +1,3 @@");
+    }
+
+    #[test]
+    fn pii_is_opt_in() {
+        let text = "mail user@example.com from 192.168.1.20, not 127.0.0.1 or 0.0.0.0";
+        keeps(text);
+        assert_eq!(
+            with_pii(text),
+            "mail [REDACTED:email] from [REDACTED:ipv4], not 127.0.0.1 or 0.0.0.0"
+        );
+        // A URL password is still found, and the email rule doesn't eat
+        // the placeholder.
+        assert_eq!(
+            with_pii("https://u:pw@host.example.com/"),
+            "https://u:[REDACTED:url-password]@host.example.com/"
+        );
+        let out = Redactor::new(Scope::SecretsAndPii).redact("a@b.io and a@b.io");
+        assert_eq!(out.findings.to_string(), "2 items (2 email)");
+    }
+
+    #[test]
+    fn escape_codes_must_be_removed_first() {
+        // Documents why callers redact cleaned text: a colour code in the
+        // middle hides the token from the rules.
+        let t = ghp();
+        let coloured = format!("{}\x1b[0m{}", &t[..10], &t[10..]);
+        assert_eq!(secrets(&coloured), coloured);
+        let cleaned = crate::report::clean::clean(coloured.as_bytes())
+            .lines
+            .join("\n");
+        assert_eq!(secrets(&cleaned), "[REDACTED:github-token]");
+    }
+
+    #[test]
+    fn findings_count_by_rule_and_merge() {
+        let r = Redactor::new(Scope::Secrets);
+        let t = ghp();
+        let a = r.redact(&format!("{t} {t} https://u:p@h/"));
+        assert_eq!(a.findings.total(), 3);
+        assert_eq!(
+            a.findings.by_rule(),
+            [("github-token", 2), ("url-password", 1)]
+        );
+        assert_eq!(
+            a.findings.to_string(),
+            "3 secrets (2 github-token, 1 url-password)"
+        );
+        let mut total = a.findings.clone();
+        total.merge(&r.redact("password=x").findings);
+        assert_eq!(
+            total.to_string(),
+            "4 secrets (2 github-token, 1 password-assignment, 1 url-password)"
+        );
+        assert_eq!(r.redact("nothing").findings.to_string(), "no secrets");
+        assert_eq!(
+            r.redact("password=x").findings.to_string(),
+            "1 secret (1 password-assignment)"
+        );
+    }
+
+    #[test]
+    fn redacting_twice_changes_nothing_more() {
+        let r = Redactor::new(Scope::Secrets);
+        let once = r.redact(&format!("export GITHUB_TOKEN={} password=x", ghp()));
+        assert_eq!(
+            once.text,
+            "export GITHUB_TOKEN=[REDACTED:github-token] password=[REDACTED:password-assignment]"
+        );
+        let twice = r.redact(&once.text);
+        assert_eq!(twice.text, once.text);
+        assert!(twice.findings.is_empty());
+    }
+
+    /// Planted secrets in many surroundings: none may survive, not even in
+    /// part (the first 8 characters are looked for).
+    #[test]
+    fn planted_secrets_never_survive() {
+        let planted = planted_secrets();
+        let contexts: &[fn(&str, &str) -> String] = &[
+            |name, s| format!("{name}={s}"),
+            |name, s| format!("export {name}=\"{s}\""),
+            |name, s| format!("{name}: {s}"),
+            |name, s| format!("  \"{name}\": \"{s}\",\n"),
+            |_, s| format!("line before\n{s}\nline after"),
+            |_, s| format!("echo {s} | tool"),
+            |_, s| format!("({s})"),
+        ];
+        let r = Redactor::new(Scope::Secrets);
+        for (name, secret) in &planted {
+            for ctx in contexts {
+                let text = ctx(name, secret);
+                let out = r.redact(&text).text;
+                let probe = &secret[..8];
+                assert!(
+                    !out.contains(probe),
+                    "leaked {secret:?} from {text:?}: {out:?}"
+                );
+            }
+        }
+    }
+
+    /// Secrets in self-identifying formats, which must be found anywhere,
+    /// with a name a user might give them.
+    pub(crate) fn planted_secrets() -> Vec<(&'static str, String)> {
+        vec![
+            ("GITHUB_TOKEN", ghp()),
+            ("GH", format!("github_pat_{}", "11AbCdEfG0".repeat(6))),
+            ("GITLAB", format!("glpat-{}", "Xy7_Zq9-Wv".repeat(2))),
+            ("SLACK", format!("xoxp-{}", "1234-5678-AbCd".repeat(2))),
+            ("STRIPE", format!("sk_live_{}", "Zx8Qp2Lm4Vn7Rt1K")),
+            ("GOOGLE", format!("AIza{}", "Sy9Bq2Lm4Vn7Rt1Ks8Wd3Fg6Hj0Kl5Zx7Cv")),
+            ("OPENAI", format!("sk-proj-{}", "Zx8Qp2Lm4Vn7Rt1Ks9Wd".repeat(2))),
+            ("CLAUDE", format!("sk-ant-api03-{}", "Zx8Qp2Lm4Vn7Rt1Ks9Wd".repeat(3))),
+            ("AWS_ID", "AKIAIOSFODNN7EXAMPLE".to_string()),
+            (
+                "JWT",
+                "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJqdWFuIn0.c2lnbmF0dXJlLXNpZ25hdHVyZQ"
+                    .to_string(),
+            ),
+            ("NPM", format!("npm_{}", "Zx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6Hj0Kl5Zx7Cv1")),
+            (
+                "KEY",
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAx5Zx8Qp2\n-----END RSA PRIVATE KEY-----"
+                    .to_string(),
+            ),
+        ]
+    }
+
+    #[test]
+    fn named_secrets_of_any_shape_never_survive() {
+        // Passwords without a format: only their name gives them away.
+        let r = Redactor::new(Scope::Secrets);
+        for (text, secret) in [
+            ("password=Tr0ub4dor&3", "Tr0ub4dor"),
+            ("DB_PASSWORD='correct horse battery'", "correct horse"),
+            ("mysql -uroot -pPa55word db", "Pa55word"),
+            ("https://bob:Pa55word@h/", "Pa55word"),
+            ("api_key: Pa55wordPa55word", "Pa55word"),
+            ("Authorization: token Pa55wordPa55word", "Pa55word"),
+        ] {
+            let out = r.redact(text).text;
+            assert!(!out.contains(secret), "leaked from {text:?}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn entropy_scores() {
+        assert!(entropy("aaaaaaaa") < 0.01);
+        assert!(entropy("Zx8Qp2Lm4Vn7Rt1Ks9Wd") > 4.0);
+        assert!(entropy("aaaaaaaaaaaaaaaaaaaaaaaaaaaa1") < MIN_ENTROPY);
+        assert!(entropy("3fa9c1d2e8b74a6f9e0d") > MIN_ENTROPY);
+        assert!(made_of_words("node20-linux-x64-cache"));
+        assert!(!made_of_words("3fa9c1d2-e8b7-4a6f-9e0d"));
+    }
+}
