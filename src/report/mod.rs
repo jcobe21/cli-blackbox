@@ -505,6 +505,106 @@ mod tests {
         }
     }
 
+    /// The bounded read through [`load`]: a command's output over 8 MiB is
+    /// its own range's start and end with the gap marked, at an offset
+    /// inside `output.raw`, without the neighbours' output. Exactly 8 MiB
+    /// is still read whole, and one huge line with no break is left out.
+    #[test]
+    fn huge_outputs_are_read_as_head_and_tail_of_their_range() {
+        const MIB: usize = 1024 * 1024;
+        // `len` bytes: a named first line (padded to fit), 100-byte lines,
+        // a named last line.
+        let block = |first: &str, last: &str, len: usize| {
+            let room = len - first.len() - last.len() - 4;
+            let mut s = format!("{first}{}\r\n", "y".repeat(room % 100));
+            s.push_str(&format!("{}\r\n", "x".repeat(98)).repeat(room / 100));
+            s.push_str(last);
+            s.push_str("\r\n");
+            assert_eq!(s.len(), len);
+            s
+        };
+        let exact = block("exact-first", "exact-last", MAX_CLEAN_BYTES as usize);
+        let huge = block("huge-first", "huge-last", 12 * MIB);
+        let one_line = "z".repeat(9 * MIB);
+        let before = "before\r\n";
+
+        let ev = |seq: u64, offset: usize, len: usize| {
+            [
+                format!(
+                    r#"{{"schema_version":1,"seq":{},"ts":"2026-10-22T14:00:05Z","type":"command_start","cmd":"c{seq}","cwd":"/w","started_at":"2026-10-22T14:00:05Z","output_offset":{offset}}}"#,
+                    2 * seq
+                ),
+                format!(
+                    r#"{{"schema_version":1,"seq":{},"ts":"2026-10-22T14:00:06Z","type":"command","start_seq":{},"cmd":"c{seq}","cwd":"/w","started_at":"2026-10-22T14:00:05Z","ended_at":"2026-10-22T14:00:06Z","exit_code":0,"output":{{"offset":{offset},"len":{len}}}}}"#,
+                    2 * seq + 1,
+                    2 * seq
+                ),
+            ]
+        };
+        let mut at = before.len();
+        let mut events = Vec::new();
+        for (seq, len) in [(1, exact.len()), (2, huge.len()), (3, one_line.len())] {
+            events.extend(ev(seq, at, len));
+            at += len;
+        }
+        // The last one never finished: its output runs to the end of the file.
+        events.push(format!(
+            r#"{{"schema_version":1,"seq":8,"ts":"2026-10-22T14:00:07Z","type":"command_start","cmd":"c4","cwd":"/w","started_at":"2026-10-22T14:00:07Z","output_offset":{at}}}"#
+        ));
+        let events: Vec<&str> = events.iter().map(String::as_str).collect();
+        let (_tmp, session) = session_with(&events, "");
+        // Written in parts, so the test holds each output only once.
+        let mut raw = File::create(session.path.join(store::OUTPUT_FILE)).unwrap();
+        for part in [before, &exact, &huge, &one_line, "after\r\n"] {
+            raw.write_all(part.as_bytes()).unwrap();
+        }
+        drop((raw, exact, huge, one_line));
+
+        let loaded = load_with(&session, true).unwrap();
+        let outputs: Vec<&Vec<String>> = loaded
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Command(c) => Some(&c.output.lines),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(outputs.len(), 4);
+        let gap = |lines: &[String]| {
+            lines
+                .iter()
+                .filter(|l| l.contains("of output not read for the report"))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        let exact = outputs[0];
+        assert!(exact[0].starts_with("exact-first"));
+        assert_eq!(exact.last().unwrap(), "exact-last");
+        assert!(gap(exact).is_empty());
+        assert_eq!(exact.len(), (MAX_CLEAN_BYTES as usize - 25) / 100 + 2);
+
+        let huge = outputs[1];
+        assert!(huge[0].starts_with("huge-first"));
+        assert_eq!(huge.last().unwrap(), "huge-last");
+        // 12 MiB less a 1 MiB head and a 7 MiB tail, a little more since
+        // both are cut back to whole lines: rounded up, 5 MiB.
+        assert_eq!(gap(huge), ["[… 5 MiB of output not read for the report …]"]);
+        let read_lines = huge.len() - 1;
+        assert!(
+            (8 * MIB / 100 - 2..=8 * MIB / 100 + 2).contains(&read_lines),
+            "{read_lines} lines"
+        );
+        assert!(!huge.iter().any(|l| l == "before" || l == "exact-last"));
+
+        // No line break at all: nothing to cut at, so nothing is shown.
+        assert_eq!(
+            outputs[2],
+            &["[… 9 MiB of output not read for the report …]"]
+        );
+        assert_eq!(outputs[3], &["after"]);
+    }
+
     #[test]
     fn part_reads_keep_whole_lines() {
         assert_eq!(whole_lines_from_start(b"a\nb\npart"), b"a\nb\n");
