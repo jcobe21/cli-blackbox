@@ -305,7 +305,8 @@ pub fn store_attachment(
     let (name, mut dest) = claim_name(&dir, &safe_name(source.file_name()), mode)?;
     let dest_path = dir.join(&name);
     // One byte over the limit is enough to know the file grew past it.
-    let copied = io::copy(&mut file.take(max_size + 1), &mut dest);
+    // Saturating: the socket may send any number.
+    let copied = io::copy(&mut file.take(max_size.saturating_add(1)), &mut dest);
     let size_bytes = match copied {
         Ok(n) if n <= max_size => n,
         Ok(_) => {
@@ -512,6 +513,19 @@ mod tests {
         assert_eq!(fs::read(&copy).unwrap(), b"\x89PNG\0data");
         let mode = fs::metadata(&copy).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "a private file stays private");
+    }
+
+    /// `--max-size 18446744073709551615` parses, and the socket takes any
+    /// number: the copy must not overflow (a panic in debug builds, an
+    /// empty copy in release ones).
+    #[test]
+    fn the_largest_max_size_still_copies() {
+        let f = fixture();
+        let source = f.work.join("log.txt");
+        fs::write(&source, b"all of it").unwrap();
+        let (kind, copy) = store_attachment(&f.session, &source, false, u64::MAX).unwrap();
+        assert_eq!(stored(&kind).2, 9);
+        assert_eq!(fs::read(copy).unwrap(), b"all of it");
     }
 
     #[test]
