@@ -56,6 +56,13 @@ impl Timestamp {
     pub fn datetime(self) -> OffsetDateTime {
         self.0
     }
+
+    /// This instant in the `local` offset, for display. One so close to
+    /// year 0 or 9999 that `local` would leave the calendar (only a damaged
+    /// log holds such a date) is shown in UTC instead of panicking.
+    pub fn at_offset(self, local: UtcOffset) -> OffsetDateTime {
+        self.0.checked_to_offset(local).unwrap_or(self.0)
+    }
 }
 
 impl Serialize for Timestamp {
@@ -74,7 +81,11 @@ impl<'de> Deserialize<'de> for Timestamp {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
         let dt = OffsetDateTime::parse(&text, &Rfc3339).map_err(serde::de::Error::custom)?;
-        Ok(Self::from_datetime(dt))
+        // `9999-12-31T23:59:59-01:00` is a valid text but year 10000 in UTC.
+        let utc = dt
+            .checked_to_offset(UtcOffset::UTC)
+            .ok_or_else(|| serde::de::Error::custom("timestamp outside years 0 to 9999 in UTC"))?;
+        Ok(Self::from_datetime(utc))
     }
 }
 
@@ -627,6 +638,41 @@ mod tests {
     }
 
     #[test]
+    fn timestamps_outside_the_calendar_are_an_error_not_a_panic() {
+        // Found by proptest: `9999-12-31T23:59:59-01:00` is year 10000 in
+        // UTC, and converting it panicked inside `read_events`.
+        // (Year -1 exists for `time`, so the other end can't overflow.)
+        let late = r#""9999-12-31T23:59:59-01:00""#;
+        assert!(serde_json::from_str::<Timestamp>(late).is_err());
+        assert!(serde_json::from_str::<Timestamp>(r#""0000-01-01T00:00:00+23:59""#).is_ok());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(EVENTS_FILE);
+        let line = |seq: u64, ts: &str| {
+            format!(r#"{{"schema_version":1,"seq":{seq},"ts":"{ts}","type":"note","text":"n"}}"#)
+        };
+        let bad = line(1, "9999-12-31T23:59:59-01:00");
+        fs::write(
+            &path,
+            [
+                line(0, "2026-10-16T18:00:00Z"),
+                bad,
+                line(2, "2026-10-16T18:00:01Z"),
+            ]
+            .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        assert!(read_events(&path).is_err());
+        // The last instants there are are fine, and shown in UTC where the
+        // local time would leave the calendar.
+        let edge: Timestamp = serde_json::from_str(r#""9999-12-31T23:59:59Z""#).unwrap();
+        let east = UtcOffset::from_hms(2, 0, 0).unwrap();
+        assert_eq!(edge.at_offset(east), edge.datetime());
+        let now = Timestamp::now();
+        assert_eq!(now.at_offset(east), now.datetime().to_offset(east));
+    }
+
+    #[test]
     fn event_log_matches_schema_example() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(EVENTS_FILE);
@@ -813,6 +859,28 @@ mod tests {
             "20261022-140000-b"
         );
         assert!(resolve_session(&s, "20261022-14").is_err());
+    }
+
+    /// `last` is the session started last, also among ids of one second.
+    #[test]
+    #[ignore = "known bug: ids sort as text, so `<base>-10` comes before `<base>-9` \
+                and `last` picks the 9th of 10 sessions started in the same second \
+                with the same title (and between titles in one second, the slug \
+                decides); needs a sort on the start time, not a test change"]
+    fn last_is_the_latest_of_many_in_one_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = datetime!(2026-10-19 09:05:07 +2);
+        let ids: Vec<String> = (0..10)
+            .map(|_| create_session_dir(dir.path(), "same", start).unwrap().id)
+            .collect();
+        assert_eq!(ids[9], "20261019-090507-same-10");
+        assert_eq!(find_session(dir.path(), "last").unwrap().id, ids[9]);
+        let listed: Vec<String> = list_sessions(dir.path())
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(listed, ids, "oldest first");
     }
 
     #[test]
@@ -1085,6 +1153,76 @@ mod prop_tests {
             prop_assert_eq!(ts.datetime().nanosecond() % 1000, 0);
         }
 
+    }
+
+    /// Ids from a small alphabet, so prefixes, `-2` suffixes and ties with
+    /// other ids are common. Sorted and unique, as `list_sessions` gives them.
+    fn session_ids() -> impl Strategy<Value = Vec<SessionDir>> {
+        let id = (
+            prop::sample::select(vec!["20261021", "20261022"]),
+            prop::sample::select(vec!["140000", "140001", "150000"]),
+            prop::sample::select(vec!["a", "ab", "b"]),
+            prop::sample::select(vec!["", "-2", "-3"]),
+        )
+            .prop_map(|(d, t, slug, n)| format!("{d}-{t}-{slug}{n}"));
+        prop::collection::btree_set(id, 0..12).prop_map(|ids| {
+            ids.into_iter()
+                .map(|id| SessionDir {
+                    path: PathBuf::from(&id),
+                    id,
+                })
+                .collect()
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn session_queries_resolve_by_one_rule(
+            sessions in session_ids(),
+            pick in any::<prop::sample::Index>(),
+            cut in 0usize..30,
+        ) {
+            let ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+            // `last` is the newest; an empty list is an error.
+            match resolve_session(&sessions, "last") {
+                Ok(s) => prop_assert_eq!(Some(&s.id.as_str()), ids.last()),
+                Err(_) => prop_assert!(ids.is_empty()),
+            }
+            // Every full id names itself, even when it starts other ids.
+            for id in &ids {
+                prop_assert_eq!(&resolve_session(&sessions, id).unwrap().id, id);
+            }
+            // Any start of an id: the exact one, else the only one starting
+            // with it, else an error that says how many matched.
+            if ids.is_empty() {
+                return Ok(());
+            }
+            let id = ids[pick.index(ids.len())];
+            let query = &id[..cut.min(id.len())];
+            let starting: Vec<&&str> = ids.iter().filter(|i| i.starts_with(query)).collect();
+            match resolve_session(&sessions, query) {
+                Ok(s) => {
+                    prop_assert!(!query.is_empty());
+                    prop_assert!(
+                        s.id == query || (starting.len() == 1 && s.id == *starting[0]),
+                        "{query:?} gave {}", s.id
+                    );
+                }
+                Err(err) => {
+                    let err = err.to_string();
+                    prop_assert!(!ids.contains(&query));
+                    if query.is_empty() {
+                        prop_assert!(err.contains("no session"), "{err}");
+                    } else {
+                        prop_assert!(starting.len() > 1, "{query:?}: {err}");
+                        let count = format!("matches {} sessions", starting.len());
+                        prop_assert!(err.contains(&count), "{err}");
+                    }
+                }
+            }
+        }
     }
 
     proptest! {

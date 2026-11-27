@@ -175,8 +175,7 @@ pub fn show(
         None => "unfinished".into(),
     };
     let started = start
-        .datetime()
-        .to_offset(local)
+        .at_offset(local)
         .format(STARTED_FORMAT)
         .unwrap_or_else(|_| "?".into());
     writeln!(out, "{}", p.bold(&session.meta.title))?;

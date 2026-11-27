@@ -90,10 +90,10 @@ pub fn render(session: &Session, local: UtcOffset) -> String {
 
 fn header(md: &mut String, session: &Session, local: UtcOffset) {
     let meta = &session.meta;
-    let start = meta.started_at.datetime().to_offset(local);
+    let start = meta.started_at.at_offset(local);
     let when = match meta.ended_at {
         Some(end) => {
-            let end_local = end.datetime().to_offset(local);
+            let end_local = end.at_offset(local);
             let end_text = if end_local.date() == start.date() {
                 fmt(end_local, TIME)
             } else {
@@ -540,12 +540,46 @@ fn first_program(cmd: &str) -> &str {
 }
 
 /// The program of each part of `a && b; c | d`, in order, empty parts left
-/// out. Quotes aren't understood, so `echo "a; rm b"` gives `echo`, `rm`:
-/// for the report that errs on the side of mentioning a command.
+/// out. A separator inside quotes or after a `\` is text, so
+/// `echo "a; rm b"` is one `echo`. Commands inside `"$(…)"` are not looked
+/// for: rare in an interactive line, and only a report row is lost.
 fn command_parts(cmd: &str) -> impl Iterator<Item = &str> {
-    cmd.split(['\n', ';', '&', '|'])
+    split_unquoted(cmd)
+        .into_iter()
         .map(first_program)
         .filter(|p| !p.is_empty())
+}
+
+/// `cmd` cut at every newline, `;`, `&` and `|` that bash would see as a
+/// separator: not inside '…' or "…", not escaped with `\`. An unclosed
+/// quote runs to the end.
+fn split_unquoted(cmd: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in cmd.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, c) {
+            // No escapes inside single quotes: `'a\'` is closed.
+            (Some('\''), '\'') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => escaped = true,
+            (Some('"'), '"') => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\n' | ';' | '&' | '|') => {
+                parts.push(&cmd[start..i]);
+                start = i + c.len_utf8();
+            }
+            (None, _) => {}
+        }
+    }
+    parts.push(&cmd[start..]);
+    parts
 }
 
 /// What each [`FILE_WRITERS`] program in the line does, once each, in order,
@@ -569,7 +603,7 @@ fn fmt(dt: time::OffsetDateTime, format: &[BorrowedFormatItem<'_>]) -> String {
 }
 
 fn clock(ts: Timestamp, local: UtcOffset) -> String {
-    fmt(ts.datetime().to_offset(local), TIME)
+    fmt(ts.at_offset(local), TIME)
 }
 
 fn took(c: &Command) -> String {
@@ -903,6 +937,36 @@ mod tests {
         assert_eq!(actions("sudo dnf install vim"), Vec::<&str>::new());
     }
 
+    /// Found by proptest: a damaged log with a date at the very end of the
+    /// calendar made `to_offset` panic while rendering it in local time.
+    #[test]
+    fn dates_at_the_edge_of_the_calendar_do_not_panic() {
+        let edge: Timestamp = serde_json::from_str(r#""9999-12-31T23:59:59Z""#).unwrap();
+        let mut c = command(1, "make", "/w", 0, Some(0));
+        c.started_at = edge;
+        c.ended_at = Some(edge);
+        let mut session = Session {
+            id: "20261021-160000-edge".into(),
+            dir: PathBuf::from("/data/sessions/20261021-160000-edge"),
+            meta: meta(false),
+            entries: vec![
+                Entry::Command(c),
+                Entry::Note {
+                    at: edge,
+                    text: "n".into(),
+                },
+            ],
+            warnings: Vec::new(),
+            redaction: nothing_found(),
+        };
+        session.meta.started_at = edge;
+        session.meta.ended_at = Some(edge);
+        let east = UtcOffset::from_hms(2, 0, 0).unwrap();
+        assert!(render(&session, east).contains("23:59:59"));
+        let mut out = Vec::new();
+        crate::view::show(&mut out, &session, Default::default(), east).unwrap();
+    }
+
     #[test]
     fn empty_session_without_tracking() {
         let session = Session {
@@ -1207,6 +1271,128 @@ mod tests {
         );
     }
 
+    /// `echo "a; rm b"` only prints: a separator inside quotes (or escaped)
+    /// doesn't start another command, so nothing is listed as touched.
+    #[test]
+    fn quoted_separators_are_not_command_boundaries() {
+        let actions = |cmd: &str| file_actions(&command(1, cmd, "/", 0, Some(0)));
+        let none = Vec::<&str>::new();
+        assert_eq!(actions(r#"echo "a; rm b""#), none);
+        assert_eq!(actions("echo 'x | mv a b && cp c d'"), none);
+        assert_eq!(actions(r"echo a\; rm b"), none);
+        assert_eq!(actions("echo \"line 1\nrm x\""), none);
+        assert_eq!(actions(r#"echo "it's"; rm b"#), ["removed"]);
+        assert_eq!(actions(r#"echo "a \" ; rm b""#), none);
+        assert_eq!(actions(r"echo 'a\'; rm b"), ["removed"]);
+        // Real separators next to quotes still count.
+        assert_eq!(actions(r#"echo "a";rm b"#), ["removed"]);
+        assert_eq!(actions(r"printf '%s\n' x && cp a b"), ["copied"]);
+        assert_eq!(actions("echo 'a'|mv a b"), ["moved"]);
+        // An unclosed quote runs to the end of the line, as bash reads it.
+        assert_eq!(actions(r#"echo "a; rm b"#), none);
+    }
+
+    /// Same rule in "How to reproduce": a quoted `cd` doesn't move the
+    /// shell, so the next command needs no `cd` of its own.
+    #[test]
+    fn reproduce_reads_quotes_too() {
+        let commands = vec![
+            command(1, r#"echo "now; cd /tmp" >> notes.txt"#, "/w", 0, Some(0)),
+            command(2, "touch a", "/w", 1, Some(1)),
+        ];
+        let session = Session {
+            id: "20261021-160000-q".into(),
+            dir: PathBuf::from("/data/sessions/20261021-160000-q"),
+            meta: meta(false),
+            entries: commands.into_iter().map(Entry::Command).collect(),
+            warnings: Vec::new(),
+            redaction: nothing_found(),
+        };
+        let md = render(&session, UtcOffset::UTC);
+        assert!(!md.contains("## Files touched"), "{md}");
+        let script = md.split("## How to reproduce").nth(1).unwrap();
+        assert_eq!(script.matches("cd /w").count(), 1, "{script}");
+        assert!(script.contains("touch a"), "{script}");
+    }
+
+    /// What "What failed" says after a failure, for each kind of next try.
+    #[test]
+    fn retry_linking_in_what_failed() {
+        let ended = |n: usize, cmd: &str, code: i32| {
+            let mut c = command(n, cmd, "/w", n as i64, Some(n as i64));
+            c.exit_code = Some(code);
+            c
+        };
+        let said = |commands: &[Command]| {
+            let refs: Vec<&Command> = commands.iter().collect();
+            let mut md = String::new();
+            what_failed(&mut md, &refs);
+            md
+        };
+
+        // The next try with the same program, within RETRY_WINDOW: linked
+        // with its result. `sudo` doesn't count as the program.
+        let md = said(&[
+            ended(1, "sudo dnf install vim", 1),
+            ended(2, "ls", 0),
+            ended(3, "dnf install vim", 0),
+        ]);
+        assert!(
+            md.contains("Tried again in **#3** (`dnf install vim`): it worked."),
+            "{md}"
+        );
+        // A retry that failed, was stopped or never finished says so.
+        for (retry, outcome) in [
+            (ended(2, "make", 2), "it ended with exit 2."),
+            (ended(2, "make", 130), "it ended with Ctrl-C (130)."),
+            (
+                command(2, "make", "/w", 2, None),
+                "it ended with never finished.",
+            ),
+        ] {
+            let md = said(&[ended(1, "make", 2), retry]);
+            let want = format!("Tried again in **#2** (`make`): {outcome}");
+            assert!(md.contains(&want), "{md}");
+        }
+        // Ctrl-C counts as something to try again too.
+        let md = said(&[ended(1, "ping host", 130), ended(2, "ping -c1 host", 0)]);
+        assert!(
+            md.contains("**#1**") && md.contains("Tried again in **#2**"),
+            "{md}"
+        );
+
+        // Exactly RETRY_WINDOW commands later is still a retry; one more is
+        // likely a new task, and then nothing is said.
+        let far = |gap: usize| {
+            let mut commands = vec![ended(1, "make", 2)];
+            commands.extend((2..1 + gap).map(|n| ended(n, "ls", 0)));
+            commands.push(ended(1 + gap, "make", 0));
+            said(&commands)
+        };
+        assert!(far(RETRY_WINDOW).contains("Tried again in **#6**"));
+        let md = far(RETRY_WINDOW + 1);
+        assert!(
+            !md.contains("Tried again") && !md.contains("not run again"),
+            "{md}"
+        );
+
+        // Never again: said plainly.
+        let md = said(&[ended(1, "make", 2), ended(2, "ls", 0)]);
+        assert!(md.contains("`make` was not run again."), "{md}");
+        // By program name only (known limit): a typo isn't linked to the
+        // corrected command, and another `git` subcommand is.
+        let md = said(&[ended(1, "gti status", 127), ended(2, "git status", 0)]);
+        assert!(md.contains("`gti` was not run again."), "{md}");
+        let md = said(&[ended(1, "git push", 1), ended(2, "git pull", 0)]);
+        assert!(md.contains("Tried again in **#2** (`git pull`)"), "{md}");
+        // Only later commands count; a success isn't listed at all.
+        let md = said(&[ended(1, "make", 0), ended(2, "make", 2)]);
+        assert!(
+            !md.contains("**#1**") && md.contains("`make` was not run again."),
+            "{md}"
+        );
+    }
+
     #[test]
     fn markdown_specials_are_escaped() {
         assert_eq!(code("ls"), "`ls`");
@@ -1220,5 +1406,35 @@ mod tests {
         let mut md = String::new();
         fenced(&mut md, "text", ["```", "x"].into_iter());
         assert!(md.starts_with("````text\n"));
+    }
+}
+
+#[cfg(test)]
+mod prop_tests {
+    //! Property tests, see docs/testing-properties.md.
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// The parts are the line cut at single separator characters:
+        /// nothing is lost or invented, whatever the quotes.
+        #[test]
+        fn split_parts_cover_the_whole_line(cmd in "[a-z \"'\\\\;&|\n€]{0,40}") {
+            let parts = split_unquoted(&cmd);
+            let kept: usize = parts.iter().map(|p| p.len()).sum();
+            prop_assert_eq!(kept + parts.len() - 1, cmd.len());
+            for p in &parts {
+                prop_assert!(cmd.contains(p));
+            }
+        }
+
+        /// Whatever is inside single quotes is text, never a command.
+        #[test]
+        fn single_quoted_text_is_never_a_command(text in "[a-z \"\\\\;&|\n]{0,40}") {
+            let cmd = format!("echo '{text}'");
+            prop_assert_eq!(command_parts(&cmd).collect::<Vec<_>>(), ["echo"]);
+        }
     }
 }

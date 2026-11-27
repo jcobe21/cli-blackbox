@@ -1258,3 +1258,223 @@ pub(crate) mod tests {
         assert!(!made_of_words("3fa9c1d2-e8b7-4a6f-9e0d"));
     }
 }
+
+#[cfg(test)]
+mod prop_tests {
+    //! Property tests, see docs/testing-properties.md.
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Words in which no rule can find a secret: lowercase (so no format
+    /// prefix like `AKIA`) and none of the names rules look for.
+    fn safe_word() -> impl Strategy<Value = String> {
+        const NAMES: &[&str] = &[
+            "key",
+            "token",
+            "secret",
+            "pass",
+            "auth",
+            "cred",
+            "cookie",
+            "session",
+            "sid",
+            "sig",
+            "salt",
+            "pat",
+            "bearer",
+            "basic",
+            "digest",
+            "negotiate",
+            "mysql",
+            "maria",
+            "sshpass",
+            "docker",
+            "podman",
+            "buildah",
+            "skopeo",
+            "helm",
+            "redis",
+            "curl",
+            "aws",
+        ];
+        prop_oneof![
+            4 => "[a-z]{1,10}".prop_filter("a rule's name", |w| !NAMES.iter().any(|n| w.contains(n))),
+            1 => "[0-9]{1,6}",
+            // Ordinary output with long random-looking parts.
+            1 => prop::sample::select(vec![
+                "3f2a9c1d2e8b74a6f9e0d1c2b3a4f5e6d7c8b9a0",
+                "550e8400-e29b-41d4-a716-446655440000",
+                "sha256:9b2c4d1a5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b",
+                "/home/user/src/main.rs",
+                "~/.ssh/config",
+                "10.0.0.1:8080",
+                "user@example.com",
+                "https://example.com/a?b=c",
+                "make[1]:",
+                "v1.2.3",
+                "--verbose",
+                "-p",
+                "x=1",
+                "id: 42",
+                "[ 10%]",
+                "$home",
+                "…",
+                "ñandú",
+            ])
+            .prop_map(String::from),
+        ]
+    }
+
+    fn separator() -> impl Strategy<Value = &'static str> {
+        prop::sample::select(vec![" ", " ", "\n", "\t", ", ", " | ", "; "])
+    }
+
+    fn safe_text() -> impl Strategy<Value = String> {
+        prop::collection::vec((safe_word(), separator()), 0..30)
+            .prop_map(|parts| parts.into_iter().map(|(w, s)| w + s).collect())
+    }
+
+    /// A random value for a named secret. It always holds `A7`, which safe
+    /// text and placeholders never do, so finding it in the output means
+    /// it leaked.
+    fn value() -> impl Strategy<Value = String> {
+        ("[A-Za-z0-9]{2,8}", "[A-Za-z0-9]{2,8}").prop_map(|(a, b)| format!("{a}A7{b}"))
+    }
+
+    /// A secret as one rule recognises it, with the part that must not
+    /// survive.
+    fn secret() -> impl Strategy<Value = (String, String)> {
+        let body = |re: &'static str| re.prop_map(|b: String| format!("A7{b}"));
+        prop_oneof![
+            (prop::sample::select(vec!["p", "o", "u", "s", "r"]), body("[A-Za-z0-9]{34,50}"))
+                .prop_map(|(k, b)| (format!("gh{k}_{b}"), b)),
+            body("[A-Za-z0-9_]{20,40}").prop_map(|b| (format!("github_pat_{b}"), b)),
+            body("[A-Za-z0-9_-]{18,30}").prop_map(|b| (format!("glpat-{b}"), b)),
+            body("[A-Za-z0-9-]{8,30}").prop_map(|b| (format!("xoxb-{b}"), b)),
+            body("[A-Za-z0-9/_-]{18,40}")
+                .prop_map(|b| (format!("https://hooks.slack.com/services/{b}"), b)),
+            body("[A-Za-z0-9]{14,30}").prop_map(|b| (format!("sk_live_{b}"), b)),
+            body("[A-Za-z0-9]{22,30}").prop_map(|b| (format!("whsec_{b}"), b)),
+            body("[0-9A-Za-z_-]{33}").prop_map(|b| (format!("AIza{b}"), b)),
+            body("[A-Za-z0-9_-]{18,40}").prop_map(|b| (format!("sk-ant-api03-{b}"), b)),
+            body("[A-Za-z0-9_-]{18,40}").prop_map(|b| (format!("sk-proj-{b}"), b)),
+            (body("[A-Za-z0-9_-]{10,20}"), "[A-Za-z0-9_-]{0,20}")
+                .prop_map(|(b, sig)| (format!("eyJhbGciOiJIUzI1NiJ9.eyJ{b}.{sig}"), b)),
+            body("[A-Za-z0-9]{34}").prop_map(|b| (format!("npm_{b}"), b)),
+            "[A-Z0-9]{14}".prop_map(|b| (format!("AKIAA7{b}"), format!("A7{b}"))),
+            body("[A-Za-z0-9/+=]{38}")
+                .prop_map(|b| (format!("aws_secret_access_key = {b}"), b)),
+            (body("[A-Za-z0-9+/]{14,60}"), prop::sample::select(vec!["RSA ", "EC ", "OPENSSH ", ""]))
+                .prop_map(|(b, kind)| (
+                    format!("-----BEGIN {kind}PRIVATE KEY-----\n{b}\nMIIEowIBAAKCAQEA\n-----END {kind}PRIVATE KEY-----"),
+                    b,
+                )),
+            value().prop_map(|v| (format!("https://user:{v}@host.example.com/x"), v)),
+            body("[A-Za-z0-9._~+/-]{14,40}").prop_map(|b| (format!("Authorization: Bearer {b}"), b)),
+            (
+                prop::sample::select(vec![
+                    "mysql -uroot -p",
+                    "sshpass -p ",
+                    "docker login -u me -p ",
+                    "redis-cli -h db -a ",
+                    "curl -u me:",
+                    "deploy --password ",
+                    "tool --db-password=",
+                    "gh --token ",
+                    "openssl rsa -passin pass:",
+                ]),
+                value(),
+            )
+                .prop_map(|(cmd, v)| (format!("{cmd}{v}"), v)),
+            (
+                prop::sample::select(vec![
+                    "DB_PASSWORD={}",
+                    "password: {}\n",
+                    "\"password\": \"{}\"",
+                    "MYSQL_PASS='{}'",
+                    "api_key={}",
+                    "GITHUB_TOKEN={}",
+                    "client_secret: \"{}\"",
+                    "X-Auth-Token: {}\n",
+                    "<password>{}</password>",
+                ]),
+                value(),
+            )
+                .prop_map(|(form, v)| (form.replace("{}", &v), v)),
+            body("[a-z0-9]{20,30}")
+                .prop_filter("random-looking", |b| high_entropy(b))
+                .prop_map(|b| (format!("session id {b}"), b)),
+        ]
+    }
+
+    fn scope() -> impl Strategy<Value = Scope> {
+        prop::sample::select(vec![Scope::Secrets, Scope::SecretsAndPii])
+    }
+
+    /// Safe text with secrets planted in it, and the parts that must go.
+    fn leaky_text() -> impl Strategy<Value = (String, Vec<String>)> {
+        prop::collection::vec((safe_text(), secret(), separator()), 1..5).prop_map(|parts| {
+            let mut text = String::new();
+            let mut cores = Vec::new();
+            for (before, (secret, core), sep) in parts {
+                text.push_str(&before);
+                text.push(' ');
+                text.push_str(&secret);
+                text.push_str(sep);
+                cores.push(core);
+            }
+            (text, cores)
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn text_without_secrets_is_unchanged(text in safe_text()) {
+            let out = Redactor::new(Scope::Secrets).redact(&text);
+            prop_assert_eq!(&out.text, &text);
+            prop_assert!(out.findings.is_empty(), "{}", out.findings);
+        }
+
+        #[test]
+        fn a_planted_secret_never_survives(
+            before in safe_text(),
+            (secret, core) in secret(),
+            after in safe_text(),
+            sep in separator(),
+            // Punctuation a secret is often quoted or ended with.
+            close in prop::sample::select(vec!["", ".", ")", "\"", "'", ",", ":", "]"]),
+            scope in scope(),
+        ) {
+            let text = format!("{before} {secret}{close}{sep}{after}");
+            let out = Redactor::new(scope).redact(&text);
+            prop_assert!(!out.text.contains(&core), "leaked {core:?}: {:?}", out.text);
+            prop_assert!(out.findings.total() >= 1);
+        }
+
+        #[test]
+        fn many_planted_secrets_never_survive((text, cores) in leaky_text(), scope in scope()) {
+            let out = Redactor::new(scope).redact(&text).text;
+            for core in &cores {
+                prop_assert!(!out.contains(core.as_str()), "leaked {core:?}: {out:?}");
+            }
+        }
+
+        #[test]
+        fn redacting_is_idempotent((text, _) in leaky_text(), scope in scope()) {
+            let r = Redactor::new(scope);
+            let once = r.redact(&text);
+            let twice = r.redact(&once.text);
+            prop_assert_eq!(&twice.text, &once.text);
+            prop_assert!(twice.findings.is_empty(), "{}", twice.findings);
+        }
+
+        #[test]
+        fn redacting_any_text_is_idempotent(text in "\\PC{0,200}", scope in scope()) {
+            let r = Redactor::new(scope);
+            let once = r.redact(&text).text;
+            prop_assert_eq!(r.redact(&once).text, once);
+        }
+    }
+}

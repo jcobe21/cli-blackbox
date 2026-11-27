@@ -336,6 +336,63 @@ fn an_unwritable_stderr_is_not_a_panic() {
     assert!(!dir.exists());
 }
 
+/// `report`, `show`, `rm` and `note --session` read an id the same way:
+/// `last`, an exact id (even when it is a prefix of a `-2` id), or a
+/// unique prefix. An ambiguous one changes nothing anywhere.
+#[test]
+fn session_ids_mean_the_same_to_every_command() {
+    let data = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let demo = fixture(data.path(), "20261022-140000-demo", "Demo");
+    let demo2 = fixture(data.path(), "20261022-140000-demo-2", "Demo again");
+    let other = fixture(data.path(), "20261023-090000-other", "Other");
+    let run = |args: &[&str]| {
+        let mut cmd = bbx();
+        cmd.args(args)
+            .env("BBX_DATA_DIR", data.path())
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .env_remove("BBX_SESSION_ID")
+            .env_remove("BBX_SESSION_SOCKET");
+        cmd.assert()
+    };
+    let report = |dir: &std::path::Path| dir.join("report.md").exists();
+
+    run(&["report", "20261022-140000-demo"]).success();
+    assert!(report(&demo) && !report(&demo2) && !report(&other));
+    run(&["report", "20261022-140000-demo-"]).success();
+    assert!(report(&demo2) && !report(&other));
+    run(&["report", "last"]).success();
+    assert!(report(&other));
+    run(&["show", "20261023"])
+        .success()
+        .stdout(predicate::str::contains("bbx report 20261023-090000-other"));
+
+    let events = std::fs::read_to_string(demo.join("events.jsonl")).unwrap();
+    for args in [
+        &["report", "20261022"][..],
+        &["show", "20261022-1"],
+        &["note", "--session", "20261022", "x"],
+        // Checked before anything is deleted, so the good id survives too.
+        &["rm", "--yes", "20261023", "20261022"],
+    ] {
+        run(args)
+            .failure()
+            .stderr(predicate::str::contains("matches 2 sessions"))
+            .stderr(predicate::str::contains("give more of the id"));
+    }
+    assert!(demo.exists() && demo2.exists() && other.exists());
+    assert_eq!(
+        std::fs::read_to_string(demo.join("events.jsonl")).unwrap(),
+        events
+    );
+
+    run(&["note", "--session", "20261022-140000-demo", "exact wins"]).success();
+    let events = std::fs::read_to_string(demo.join("events.jsonl")).unwrap();
+    assert!(events.contains("exact wins"));
+    run(&["rm", "--yes", "last"]).success();
+    assert!(!other.exists() && demo.exists() && demo2.exists());
+}
+
 #[test]
 fn rm_yes_deletes_the_session() {
     let data = tempfile::tempdir().unwrap();

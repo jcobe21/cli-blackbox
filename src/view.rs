@@ -75,8 +75,7 @@ fn row(session: &SessionDir, local: UtcOffset) -> Row {
     let (started, duration, title) = match &meta {
         Some(meta) => (
             meta.started_at
-                .datetime()
-                .to_offset(local)
+                .at_offset(local)
                 .format(STARTED_FORMAT)
                 .unwrap_or_else(|_| "?".into()),
             match meta.ended_at {
