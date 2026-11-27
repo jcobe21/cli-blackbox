@@ -313,17 +313,20 @@ fn specs() -> Vec<Spec> {
             r"(?i)aws secret access key \[[^\]\n]*\]:[ \t]*(?P<s>\S+)",
             always,
         ),
+        // No `\b` around these prefixes: they are distinctive enough, and a
+        // token can be glued to a word (`\e[31mghp_…` typed in a command,
+        // `ghp_…_old`).
         spec(
             "github-token",
-            r"\b(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})\b",
+            r"(?:gh[pousr]_[A-Za-z0-9]{36,255}|github_pat_[A-Za-z0-9_]{22,255})",
             always,
         ),
         spec(
             "gitlab-token",
-            r"\bgl(?:pat|ptt|dt|rt)-[A-Za-z0-9_-]{20,}",
+            r"gl(?:pat|ptt|dt|rt)-[A-Za-z0-9_-]{20,}",
             always,
         ),
-        spec("slack-token", r"\bxox[abposre]-[A-Za-z0-9-]{10,}", always),
+        spec("slack-token", r"xox[abposre]-[A-Za-z0-9-]{10,}", always),
         spec(
             "slack-webhook",
             r"https://hooks\.slack\.com/(?:services|workflows)/(?P<s>[A-Za-z0-9/_-]{20,})",
@@ -726,6 +729,21 @@ pub(crate) mod tests {
             "[REDACTED:github-token]",
         );
         keeps("ghp_short and gh_pages");
+        // Glued to a word: a colour code typed in a command line stays as
+        // text (`\e[31m`), and nothing cleans it.
+        redacts(
+            &format!("echo -e \"\\e[31m{t}\\e[0m\""),
+            "echo -e \"\\e[31m[REDACTED:github-token]\\e[0m\"",
+        );
+        redacts(&format!("{t}_old"), "[REDACTED:github-token]_old");
+        redacts(
+            &format!("printf '\\033[1mglpat-{}'", "Ab1-".repeat(5)),
+            "printf '\\033[1m[REDACTED:gitlab-token]'",
+        );
+        redacts(
+            &format!("\\e[1mxoxb-{}-{}", "1234567890", "AbCdEf123456"),
+            "\\e[1m[REDACTED:slack-token]",
+        );
 
         redacts(
             &format!("glpat-{}", "Ab1-".repeat(5)),
