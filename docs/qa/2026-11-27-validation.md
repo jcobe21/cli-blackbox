@@ -140,7 +140,7 @@ shows the title unredacted too. The stderr summary and the report header line
 | V-03 | minor | WireGuard `PresharedKey` not redacted | fixed `fbc3fe3` |
 | V-04 | minor | kubeconfig `client-key-data` (a base64 private key) not redacted | fixed `fbc3fe3` |
 | V-05 | minor | Unwritable stderr: `bbx start`, `report`, `rm` panic with exit 101 (QA-04) | fixed `58272ca` |
-| V-06 | minor | `bbx rm -y` deletes a session that is recording in another terminal, with only a warning | open |
+| V-06 | minor | `bbx rm -y` deletes a session that is recording in another terminal, with only a warning | fixed on main by the verification branch (`4cf3268`): now refused |
 | V-07 | minor | Redaction FPs: `public key:` / `signing key:` + hash, UUID after `session id`, `password = getpass()` | open, design |
 | V-08 | minor | Redaction FNs: `hvs.`, `hf_` on their own, `~/.pgpass`, bare key files | open, rule gaps |
 | V-09 | minor | A bad line in the middle of `events.jsonl` stops `show` and `report` (QA-07) | open; docs now say so |
