@@ -67,3 +67,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   do more (`cd BSP && rm -r old`); they are kept now, followed by a fresh `cd`.
 - Report: lines that differ only in quoted text (git's `Submodule path '…':
   checked out '…'`) are collapsed as similar; problem lines keep their names.
+- Redaction: attachment stored names are redacted (they come from the file's
+  name); quoted option values with spaces (`mysql -p"a b"`, `--password 'a b'`,
+  `curl -u 'user:a b'`) go whole; GitHub, GitLab and Slack tokens glued to a
+  word (`\e[31mghp_…` typed in a command) are found; test results (`PASS: 3`,
+  `PASS: tests/foo.test`) and parser errors (`Unexpected token: ')'`) are kept.
+- Report: diffs are read only from the session's `diffs/` folder (no `..`,
+  absolute paths, symlinks or pipes named in `events.jsonl`); `report.md.tmp`
+  is never written through a symlink.
+- `bbx attach --max-size 18446744073709551615` no longer overflows.
+- `bbx rm` refuses a session recorded in another terminal (its `events.jsonl`
+  is locked) instead of only warning; with `--yes` it deleted the recording.
