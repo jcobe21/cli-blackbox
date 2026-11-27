@@ -230,10 +230,14 @@ impl Rule {
 }
 
 /// End of a key name that holds a password: `password`, `DB_PASSWORD`,
-/// `dbPassword`, `passwd`, `passphrase`, `pass`/`DB_PASS` (but not
-/// `bypass`), then an optional closing quote (JSON).
+/// `dbPassword`, `passwd`, `passphrase`, `DB_PASS` (but not `bypass`), then
+/// an optional closing quote (JSON). A bare `pass` is [`BARE_PASS`].
 const PASSWORD_KEY: &str =
-    r#"(?:\b[A-Za-z0-9_.-]*(?:password|passwd|passphrase)|\b(?:[A-Za-z0-9.-]*[_.-])?pass)\b["']?"#;
+    r#"(?:\b[A-Za-z0-9_.-]*(?:password|passwd|passphrase)|\b[A-Za-z0-9.-]*[_.-]pass)\b["']?"#;
+/// `pass` alone. Test runners print `PASS: name` and `pass=3`, so it only
+/// counts with `=` and a value that isn't a small number, or with a quoted
+/// value (`"pass": "x"`).
+const BARE_PASS: &str = r#"\bpass\b["']?"#;
 /// End of a key name that holds a token or key: `token`, `GITHUB_TOKEN`,
 /// `client_secret`, `api_key`, `apiKey`, `x-api-key`, `SECRET_KEY`. It must
 /// *end* the name, so `tokenizer`, `max_tokens` and `secretName` don't count.
@@ -253,6 +257,8 @@ const ASSIGN_VALUE: &str = r#"[ \t]*(?:=>|:=|=)[ \t]*(?:"(?P<s>[^"\n]*)"|'(?P<s2
 /// (comments allowed), because `passwd: all authentication tokens updated`
 /// is a message, while `Password: hunter2` and YAML's `password: x` aren't.
 const COLON_VALUE: &str = r#"[ \t]*:[ \t]*(?:"(?P<s>[^"\n]*)"|'(?P<s2>[^'\n]*)'|(?P<s3>[^\s"'`,;&|]+)[ \t]*(?:#[^\n]*)?$)"#;
+/// `:` then a quoted value only.
+const QUOTED_COLON_VALUE: &str = r#"[ \t]*:[ \t]*(?:"(?P<s>[^"\n]*)"|'(?P<s2>[^'\n]*)')"#;
 
 const BEGIN_KEY: &str = r"-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----";
 const END_KEY: &str = r"-----END[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----";
@@ -398,6 +404,16 @@ fn specs() -> Vec<Spec> {
         spec(
             "password-assignment",
             format!("(?im){PASSWORD_KEY}{COLON_VALUE}"),
+            is_value,
+        ),
+        spec(
+            "password-assignment",
+            format!("(?i){BARE_PASS}{ASSIGN_VALUE}"),
+            secret_value,
+        ),
+        spec(
+            "password-assignment",
+            format!("(?i){BARE_PASS}{QUOTED_COLON_VALUE}"),
             is_value,
         ),
         spec(
@@ -918,6 +934,28 @@ pub(crate) mod tests {
         keeps("if password == other: and password != x");
         keeps("password_hash: x secretName: tls");
         keeps("PWD=/home/user OLDPWD=/tmp");
+    }
+
+    /// Test runners print `PASS:` lines and counts (`make check`, TAP,
+    /// Go, Jest). They are results, not passwords.
+    #[test]
+    fn test_results_are_not_passwords() {
+        keeps("# TOTAL: 3\n# PASS:  3\n# SKIP:  0\n# FAIL:  0");
+        keeps("PASS: tests/foo.test\nPASS: t-parse 2 - empty input");
+        keeps("test_login ... PASS: 0.2s");
+        keeps("Pass: 3/5");
+        keeps("pass=3 fail=0 skip=1");
+        // A bare `pass` still counts with `=` or a quoted value.
+        redacts("pass=hunter2", "pass=[REDACTED:password-assignment]");
+        redacts(
+            "PASS=hunter2 ./run",
+            "PASS=[REDACTED:password-assignment] ./run",
+        );
+        redacts(
+            r#"{"user": "me", "pass": "hunter2"}"#,
+            r#"{"user": "me", "pass": "[REDACTED:password-assignment]"}"#,
+        );
+        redacts("DB_PASS: hunter2", "DB_PASS: [REDACTED:password-assignment]");
     }
 
     #[test]
