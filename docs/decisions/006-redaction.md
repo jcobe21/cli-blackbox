@@ -57,7 +57,8 @@ redacts every git SHA, UUID, checksum and base64 image in normal output.
   | `auth-header` | `Authorization:` / `Proxy-Authorization:` values (`Bearer`, `Basic`, …), and `Bearer <token>` alone |
   | `cli-password` | `mysql -pX` (attached only: `-p db` prompts), `sshpass -p`, `docker/podman/helm login -p`, `redis-cli -a`, `curl -u user:X`, `--password X`, `--db-password=X`, `--token X`, `--api-key X`, `-passin pass:X` |
   | `password-assignment` | `password=`, `DB_PASSWORD=`, `passwd:`, `MYSQL_PASS=`, JSON/YAML `"password": "…"` |
-  | `secret-assignment` | `token=`, `FOO_TOKEN=`, `secret=`, `client_secret:`, `api_key=`, `X-Auth-Token:`, `<password>…</password>` |
+  | `netrc-password` | `password <value>` in `~/.netrc` after `machine <host>` or `default`, on one line or several (added 2026-11-27) |
+  | `secret-assignment` | `token=`, `FOO_TOKEN=`, `secret=`, `client_secret:`, `api_key=`, `X-Auth-Token:`, `<password>…</password>`, WireGuard's `PrivateKey`/`PresharedKey`, kubeconfig's `client-key-data` |
   | `high-entropy` | a random-looking word (20+ characters, letters and digits, ≥ 3.5 bits/char, not made of words, not a path) right after `key`, `token`, `secret`, `session id`, `auth`, `cookie`, `salt`, … |
   | `email`, `ipv4` | only with `--redact-pii`; `127.*` and `0.0.0.0` are kept |
 
