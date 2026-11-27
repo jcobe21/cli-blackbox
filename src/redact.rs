@@ -260,6 +260,10 @@ const COLON_VALUE: &str = r#"[ \t]*:[ \t]*(?:"(?P<s>[^"\n]*)"|'(?P<s2>[^'\n]*)'|
 /// `:` then a quoted value only.
 const QUOTED_COLON_VALUE: &str = r#"[ \t]*:[ \t]*(?:"(?P<s>[^"\n]*)"|'(?P<s2>[^'\n]*)')"#;
 
+/// The value of a command-line option: quoted (the inside is replaced, so
+/// `-p"a b"` goes whole) or a bare word.
+const FLAG_VALUE: &str = r#"(?:"(?P<s>[^"\n]*)"|'(?P<s2>[^'\n]*)'|(?P<s3>[^\s;&|]+))"#;
+
 const BEGIN_KEY: &str = r"-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----";
 const END_KEY: &str = r"-----END[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----";
 
@@ -366,34 +370,34 @@ fn specs() -> Vec<Spec> {
         // `db` is the database. Other programs use `-p` for ports and paths.
         spec(
             "cli-password",
-            r"\b(?:mysql|mariadb|mysqldump|mysqladmin|mysqlcheck|mysqlimport|mysqlshow|mysqlpump|mysqlsh|mariadb-dump|mariadb-admin)\b[^\n;&|]*?[ \t]-p(?P<s>[^\s;&|]+)",
+            format!(r"\b(?:mysql|mariadb|mysqldump|mysqladmin|mysqlcheck|mysqlimport|mysqlshow|mysqlpump|mysqlsh|mariadb-dump|mariadb-admin)\b[^\n;&|]*?[ \t]-p{FLAG_VALUE}"),
             is_value,
         ),
         spec(
             "cli-password",
-            r"\bsshpass\b[^\n;&|]*?[ \t]-p[ \t]*(?P<s>[^\s;&|]+)",
+            format!(r"\bsshpass\b[^\n;&|]*?[ \t]-p[ \t]*{FLAG_VALUE}"),
             is_value,
         ),
         spec(
             "cli-password",
-            r"\b(?:docker|podman|buildah|skopeo|helm(?:[ \t]+registry)?)[ \t]+login\b[^\n;&|]*?[ \t]-p[ \t]*(?P<s>[^\s;&|]+)",
+            format!(r"\b(?:docker|podman|buildah|skopeo|helm(?:[ \t]+registry)?)[ \t]+login\b[^\n;&|]*?[ \t]-p[ \t]*{FLAG_VALUE}"),
             is_value,
         ),
         spec(
             "cli-password",
-            r"\bredis-cli\b[^\n;&|]*?[ \t]-a[ \t]+(?P<s>[^\s;&|]+)",
+            format!(r"\bredis-cli\b[^\n;&|]*?[ \t]-a[ \t]+{FLAG_VALUE}"),
             is_value,
         ),
         spec(
             "cli-password",
-            r"\bcurl\b[^\n;&|]*?[ \t](?:-u|--user)(?:[ \t]+|=)?[^\s:;&|]+:(?P<s>[^\s;&|]+)",
+            r#"\bcurl\b[^\n;&|]*?[ \t](?:-u|--user)(?:[ \t]+|=)?(?:"[^"\n:]*:(?P<s>[^"\n]*)"|'[^'\n:]*:(?P<s2>[^'\n]*)'|[^\s:;&|"']+:(?P<s3>[^\s;&|]+))"#,
             is_value,
         ),
         // `--password x`, `--db-password=x`, `--token x`, `-passin pass:x`.
         // A following option (`--password --user x`) isn't a value.
         spec(
             "cli-password",
-            r"(?i)(?:^|[ \t])--?(?:[a-z0-9]+-)*(?:password|passwd|passphrase|pass|passin|passout|token|secret|api-?key|access-?key|secret-?key)(?:[ \t]+|=)(?P<s>[^\s;&|]+)",
+            format!(r"(?i)(?:^|[ \t])--?(?:[a-z0-9]+-)*(?:password|passwd|passphrase|pass|passin|passout|token|secret|api-?key|access-?key|secret-?key)(?:[ \t]+|=){FLAG_VALUE}"),
             flag_value,
         ),
         spec(
@@ -841,7 +845,7 @@ pub(crate) mod tests {
         keeps("mkdir -p build/out && ssh -p 2222 host");
         redacts(
             "sshpass -p 'hunter2' ssh host",
-            "sshpass -p [REDACTED:cli-password] ssh host",
+            "sshpass -p '[REDACTED:cli-password]' ssh host",
         );
         redacts(
             "sshpass -phunter2 ssh -p 22 host",
@@ -867,6 +871,23 @@ pub(crate) mod tests {
         redacts(
             "openssl rsa -in k.pem -passin pass:hunter2",
             "openssl rsa -in k.pem -passin [REDACTED:cli-password]",
+        );
+        // Quoted values with spaces go whole, not just their first word.
+        redacts(
+            r#"mysql -u root -p"correct horse" db"#,
+            r#"mysql -u root -p"[REDACTED:cli-password]" db"#,
+        );
+        redacts(
+            "tool --password 'correct horse battery' --db-password=\"a b\"",
+            "tool --password '[REDACTED:cli-password]' --db-password=\"[REDACTED:cli-password]\"",
+        );
+        redacts(
+            "curl -u 'admin:correct horse' https://x",
+            "curl -u 'admin:[REDACTED:cli-password]' https://x",
+        );
+        redacts(
+            r#"docker login -u me -p "a b" r.example.com"#,
+            r#"docker login -u me -p "[REDACTED:cli-password]" r.example.com"#,
         );
         keeps("docker login --password-stdin < pw && tool --token-file t --bypass x");
         keeps("psql --password --user me");
