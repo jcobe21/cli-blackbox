@@ -20,8 +20,9 @@ for the situations that shaped the design.
 
 ## Demo
 
-<!-- TODO: record an asciinema cast or GIF of a short session and save it as docs/demo.gif, then embed it here:
-![bbx demo](docs/demo.gif) -->
+![bbx records a failing STM32 flash, then writes a report of what failed, what was tried next and how to reproduce it, with a token redacted](docs/demo.gif)
+
+<sub>The board in the demo is simulated so it can be re-recorded anywhere: see [demo/](demo/).</sub>
 
 ```bash
 bbx start "Checkout API test fails"       # opens a recorded shell

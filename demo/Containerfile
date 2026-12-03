@@ -1,0 +1,2 @@
+FROM ghcr.io/charmbracelet/vhs:latest
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends less && rm -rf /var/lib/apt/lists/*
