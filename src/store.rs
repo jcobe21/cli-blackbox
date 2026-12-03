@@ -16,6 +16,8 @@ use time::format_description::BorrowedFormatItem;
 use time::macros::format_description;
 use time::{OffsetDateTime, UtcOffset};
 
+use crate::redact::{Redactor, Scope};
+
 /// Version written into every event and into `meta.json`.
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -430,7 +432,10 @@ pub struct SessionDir {
 
 /// Creates a fresh `<YYYYMMDD-HHMMSS>-<slug>` directory. `local_start` is
 /// the start time in the user's local time zone, because the id is meant to
-/// be read by humans; exact UTC times live in `meta.json`.
+/// be read by humans; exact UTC times live in `meta.json`. The slug is made
+/// from the title with its secrets redacted (ADR 006): the id is shown,
+/// pasted and put in the report, so a token typed in the title must not
+/// end up in it. `meta.json` keeps the title as typed.
 pub fn create_session_dir(
     sessions_dir: &Path,
     title: &str,
@@ -441,7 +446,8 @@ pub fn create_session_dir(
 
     fs::create_dir_all(sessions_dir)
         .with_context(|| format!("creating {}", sessions_dir.display()))?;
-    let base = format!("{}-{}", local_start.format(ID_FORMAT)?, slug(title));
+    let safe_title = Redactor::new(Scope::Secrets).redact(title).text;
+    let base = format!("{}-{}", local_start.format(ID_FORMAT)?, slug(&safe_title));
     // Two sessions started in the same second with the same title get -2, -3…
     for n in 1..=100 {
         let id = if n == 1 {
@@ -795,6 +801,33 @@ mod tests {
         assert_eq!(slug("../../etc"), "etc");
         assert_eq!(slug("¡¡!!"), "session");
         assert_eq!(slug(&"x".repeat(100)).len(), 40);
+    }
+
+    /// A token typed in the title stays out of the id and folder name; the
+    /// id is still a valid slug, and the same title always gives the same id.
+    #[test]
+    fn secrets_in_the_title_stay_out_of_the_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = datetime!(2026-10-19 09:05:07 +2);
+        let token = format!("ghp_{}", "aB3dE6".repeat(6));
+        let title = format!("deploy with {token} now");
+        let a = create_session_dir(dir.path(), &title, start).unwrap();
+        assert_eq!(
+            a.id,
+            "20261019-090507-deploy-with-redacted-github-token-now"
+        );
+        assert!(!a.id.contains(&token[4..12].to_lowercase()), "{}", a.id);
+        assert!(a.path.ends_with(&a.id));
+        let b = create_session_dir(dir.path(), &title, start).unwrap();
+        assert_eq!(b.id, format!("{}-2", a.id));
+        // Only secrets are redacted: emails and hosts in a title stay.
+        let c = create_session_dir(dir.path(), "mail user@example.com", start).unwrap();
+        assert_eq!(c.id, "20261019-090507-mail-user-example-com");
+        let d = create_session_dir(dir.path(), "login password=hunter2", start).unwrap();
+        assert_eq!(
+            d.id,
+            "20261019-090507-login-password-redacted-password-assignm"
+        );
     }
 
     #[test]
