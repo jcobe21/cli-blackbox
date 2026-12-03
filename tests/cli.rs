@@ -279,6 +279,73 @@ fn show_survives_a_session_without_meta_or_end() {
         .stdout(predicate::str::contains("ls"));
 }
 
+/// QA-07: the fixture with garbage on line 3 and a field of the wrong type
+/// on line 5, as a disk error or a hand edit might leave it.
+fn damaged_fixture(data: &std::path::Path) -> std::path::PathBuf {
+    let dir = fixture(data, "20261022-140000-demo", "Demo");
+    let events = std::fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    let mut lines: Vec<String> = events.lines().map(String::from).collect();
+    lines[2] = "garbage".into();
+    lines[4] = lines[4].replace(r#""exit_code":1"#, r#""exit_code":"zero""#);
+    std::fs::write(dir.join("events.jsonl"), lines.join("\n") + "\n").unwrap();
+    dir
+}
+
+const SKIPPED_WARNING: &str =
+    "bbx: warning: 2 damaged lines of `events.jsonl` were skipped (lines 3, 5).";
+
+#[test]
+fn show_skips_damaged_lines_in_the_middle_with_a_warning() {
+    let data = tempfile::tempdir().unwrap();
+    damaged_fixture(data.path());
+    bbx()
+        .args(["show", "last", "--color", "never"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(SKIPPED_WARNING))
+        .stdout(predicate::str::contains("Demo"))
+        .stdout(predicate::str::contains("ls"))
+        .stdout(predicate::str::contains("false"));
+    // One command's output, too.
+    bbx()
+        .args(["show", "last", "--cmd", "2"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(SKIPPED_WARNING))
+        .stdout(predicate::str::contains("boom: bad"));
+}
+
+#[test]
+fn report_skips_damaged_lines_in_the_middle_with_a_warning() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = damaged_fixture(data.path());
+    bbx()
+        .args(["report", "last"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(SKIPPED_WARNING))
+        .stderr(predicate::str::contains("report written to"));
+    let report = std::fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(report.contains("`ls`"), "{report}");
+    assert!(report.contains("`false`"), "{report}");
+    assert!(
+        report.contains("2 damaged lines of `events.jsonl` were skipped (lines 3, 5)."),
+        "{report}"
+    );
+    // An intact session warns about nothing.
+    let clean = tempfile::tempdir().unwrap();
+    fixture(clean.path(), "20261022-140000-demo", "Demo");
+    bbx()
+        .args(["report", "last"])
+        .env("BBX_DATA_DIR", clean.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("warning").not());
+}
+
 #[test]
 fn prefix_lookup_and_ambiguity() {
     let data = tempfile::tempdir().unwrap();

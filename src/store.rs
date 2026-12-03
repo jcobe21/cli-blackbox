@@ -16,6 +16,8 @@ use time::format_description::BorrowedFormatItem;
 use time::macros::format_description;
 use time::{OffsetDateTime, UtcOffset};
 
+use crate::redact::{Redactor, Scope};
+
 /// Version written into every event and into `meta.json`.
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -241,8 +243,8 @@ impl EventLog {
     /// running (see [`EventLog::create`]) and is refused. The next `seq`
     /// comes from the raw lines, including event types this version doesn't
     /// know. A cut-off last line (the recorder died mid-write) is refused:
-    /// appending after it would turn it into a broken line in the middle of
-    /// the file, which readers reject.
+    /// appending after it would glue the new event onto the broken line, and
+    /// readers would skip both.
     pub fn open_existing(path: &Path) -> Result<Self> {
         let mut file = OpenOptions::new()
             .read(true)
@@ -304,10 +306,45 @@ pub struct EventsRead {
     pub unknown: usize,
     /// True if the last line was cut off, i.e. the recorder died mid-write.
     pub truncated: bool,
+    /// Line numbers (from 1) of complete lines that are not a valid event:
+    /// damage from a disk error or a hand edit. They are skipped so the
+    /// rest of the session can still be shown (QA-07).
+    pub bad_lines: Vec<usize>,
+}
+
+/// One sentence about damaged lines of `events.jsonl` that were skipped
+/// ([`EventsRead::bad_lines`]), for a warning; `None` if there were none.
+/// Lists at most a few line numbers.
+pub fn bad_lines_summary(bad_lines: &[usize]) -> Option<String> {
+    const SHOWN: usize = 5;
+    let n = bad_lines.len();
+    if n == 0 {
+        return None;
+    }
+    let mut numbers: Vec<String> = bad_lines
+        .iter()
+        .take(SHOWN)
+        .map(ToString::to_string)
+        .collect();
+    if n > SHOWN {
+        numbers.push(format!("and {} more", n - SHOWN));
+    }
+    let (lines, were) = if n == 1 {
+        ("line", "was")
+    } else {
+        ("lines", "were")
+    };
+    Some(format!(
+        "{n} damaged {lines} of `{EVENTS_FILE}` {were} skipped ({lines} {}).",
+        numbers.join(", ")
+    ))
 }
 
 /// Reads a session's events following the compatibility rules of the schema:
 /// unknown event types are skipped and an incomplete last line is tolerated.
+/// A damaged line elsewhere is skipped too and listed in
+/// [`EventsRead::bad_lines`]: one bad line must not hide a whole session
+/// ("never lose data"). Only an unreadable file is an error.
 pub fn read_events(path: &Path) -> Result<EventsRead> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let mut read = EventsRead::default();
@@ -322,7 +359,7 @@ pub fn read_events(path: &Path) -> Result<EventsRead> {
             Err(_) if is_unknown_type(line) => read.unknown += 1,
             // No trailing newline: the writer died before finishing this line.
             Err(_) if is_last => read.truncated = true,
-            Err(err) => bail!("{}:{}: invalid event: {err}", path.display(), index + 1),
+            Err(_) => read.bad_lines.push(index + 1),
         }
     }
     Ok(read)
@@ -430,7 +467,10 @@ pub struct SessionDir {
 
 /// Creates a fresh `<YYYYMMDD-HHMMSS>-<slug>` directory. `local_start` is
 /// the start time in the user's local time zone, because the id is meant to
-/// be read by humans; exact UTC times live in `meta.json`.
+/// be read by humans; exact UTC times live in `meta.json`. The slug is made
+/// from the title with its secrets redacted (ADR 006): the id is shown,
+/// pasted and put in the report, so a token typed in the title must not
+/// end up in it. `meta.json` keeps the title as typed.
 pub fn create_session_dir(
     sessions_dir: &Path,
     title: &str,
@@ -441,7 +481,8 @@ pub fn create_session_dir(
 
     fs::create_dir_all(sessions_dir)
         .with_context(|| format!("creating {}", sessions_dir.display()))?;
-    let base = format!("{}-{}", local_start.format(ID_FORMAT)?, slug(title));
+    let safe_title = Redactor::new(Scope::Secrets).redact(title).text;
+    let base = format!("{}-{}", local_start.format(ID_FORMAT)?, slug(&safe_title));
     // Two sessions started in the same second with the same title get -2, -3…
     for n in 1..=100 {
         let id = if n == 1 {
@@ -486,7 +527,8 @@ fn slug(title: &str) -> String {
     }
 }
 
-/// All session directories, oldest first (ids start with the start time).
+/// All session directories, oldest first by start time (see [`SortKey`]),
+/// so `last` is the session started last.
 pub fn list_sessions(sessions_dir: &Path) -> Result<Vec<SessionDir>> {
     let entries = match fs::read_dir(sessions_dir) {
         Ok(entries) => entries,
@@ -509,8 +551,66 @@ pub fn list_sessions(sessions_dir: &Path) -> Result<Vec<SessionDir>> {
             });
         }
     }
-    sessions.sort_by(|a, b| a.id.cmp(&b.id));
+    // Ids are in local time; a session without a readable `meta.json` is
+    // placed by its id in today's offset (an hour off across DST at most).
+    let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+    sessions.sort_by_cached_key(|s| SortKey::of(s, local));
     Ok(sessions)
+}
+
+/// Where a session goes in [`list_sessions`]. Sorting ids as text is not
+/// enough: in one second the slug decides between titles, and `-10` comes
+/// before `-9` for the same title.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct SortKey {
+    /// `started_at` from `meta.json` (microseconds), else the second the id
+    /// starts with. `None` (neither readable: not made by bbx) sorts first,
+    /// so such a folder is never taken for `last`.
+    start: Option<OffsetDateTime>,
+    /// The id without its `-N` suffix, then N (1 without one), so the
+    /// sessions of one second keep the order they were created in.
+    base: String,
+    n: u32,
+    /// Last resort, so the order never depends on the directory listing.
+    id: String,
+}
+
+impl SortKey {
+    fn of(session: &SessionDir, local: UtcOffset) -> Self {
+        let start = Meta::read(&session.path)
+            .map(|meta| meta.started_at.datetime())
+            .ok()
+            .or_else(|| id_start(&session.id, local));
+        let (base, n) = split_suffix(&session.id);
+        Self {
+            start,
+            base: base.to_string(),
+            n,
+            id: session.id.clone(),
+        }
+    }
+}
+
+/// The start time written at the front of an id (`20261019-090507-…`), in
+/// the local time zone it was written in.
+fn id_start(id: &str, local: UtcOffset) -> Option<OffsetDateTime> {
+    const ID_TIME: &[BorrowedFormatItem<'static>] =
+        format_description!("[year][month][day]-[hour][minute][second]");
+    let stamp = id.get(..15)?;
+    let wall = time::PrimitiveDateTime::parse(stamp, ID_TIME).ok()?;
+    Some(wall.assume_offset(local))
+}
+
+/// `name-10` → (`name`, 10); `name` → (`name`, 1). [`create_session_dir`]
+/// adds `-2`, `-3`… to an id that is taken.
+fn split_suffix(id: &str) -> (&str, u32) {
+    if let Some((base, digits)) = id.rsplit_once('-') {
+        let plain = !digits.starts_with('0') && digits.bytes().all(|b| b.is_ascii_digit());
+        if let (true, Ok(n @ 2..)) = (plain, digits.parse::<u32>()) {
+            return (base, n);
+        }
+    }
+    (id, 1)
 }
 
 /// Picks the session a user meant by `query`: `last`, an exact id, or a
@@ -662,7 +762,10 @@ mod tests {
                 + "\n",
         )
         .unwrap();
-        assert!(read_events(&path).is_err());
+        // A damaged line like any other: skipped, not a panic.
+        let read = read_events(&path).unwrap();
+        assert_eq!(read.bad_lines, [2]);
+        assert_eq!(read.events.len(), 2);
         // The last instants there are are fine, and shown in UTC where the
         // local time would leave the calendar.
         let edge: Timestamp = serde_json::from_str(r#""9999-12-31T23:59:59Z""#).unwrap();
@@ -756,13 +859,51 @@ mod tests {
         assert!(read.truncated);
     }
 
+    /// QA-07: garbage, a known type with a field of the wrong type, or `{}`
+    /// in the middle are skipped and their line numbers kept; the events
+    /// around them are still read.
     #[test]
-    fn read_events_rejects_corruption_in_the_middle() {
+    fn read_events_skips_damaged_lines_in_the_middle() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(EVENTS_FILE);
-        fs::write(&path, "not json\n{}\n").unwrap();
-        let err = read_events(&path).unwrap_err().to_string();
-        assert!(err.contains(":1: invalid event"), "{err}");
+        let note = |seq: u32| {
+            format!(
+                r#"{{"schema_version":1,"seq":{seq},"ts":"2026-10-16T18:00:00.000000Z","type":"note","text":"n{seq}"}}"#
+            )
+        };
+        let lines = [
+            "not json".to_string(),
+            note(1),
+            "{}".into(),
+            String::new(),
+            r#"{"schema_version":1,"seq":"two","ts":"2026-10-16T18:00:00.000000Z","type":"note","text":"x"}"#.into(),
+            note(3),
+        ];
+        fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let read = read_events(&path).unwrap();
+        let seqs: Vec<u64> = read.events.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [1, 3]);
+        assert_eq!(read.bad_lines, [1, 3, 5], "the empty line 4 is not damage");
+        assert_eq!((read.unknown, read.truncated), (0, false));
+        assert_eq!(
+            bad_lines_summary(&read.bad_lines).unwrap(),
+            "3 damaged lines of `events.jsonl` were skipped (lines 1, 3, 5)."
+        );
+    }
+
+    #[test]
+    fn bad_lines_summary_is_one_short_sentence() {
+        assert_eq!(bad_lines_summary(&[]), None);
+        assert_eq!(
+            bad_lines_summary(&[3]).unwrap(),
+            "1 damaged line of `events.jsonl` was skipped (line 3)."
+        );
+        let many: Vec<usize> = (10..30).collect();
+        assert_eq!(
+            bad_lines_summary(&many).unwrap(),
+            "20 damaged lines of `events.jsonl` were skipped \
+             (lines 10, 11, 12, 13, 14, and 15 more)."
+        );
     }
 
     #[test]
@@ -795,6 +936,33 @@ mod tests {
         assert_eq!(slug("../../etc"), "etc");
         assert_eq!(slug("¡¡!!"), "session");
         assert_eq!(slug(&"x".repeat(100)).len(), 40);
+    }
+
+    /// A token typed in the title stays out of the id and folder name; the
+    /// id is still a valid slug, and the same title always gives the same id.
+    #[test]
+    fn secrets_in_the_title_stay_out_of_the_session_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = datetime!(2026-10-19 09:05:07 +2);
+        let token = format!("ghp_{}", "aB3dE6".repeat(6));
+        let title = format!("deploy with {token} now");
+        let a = create_session_dir(dir.path(), &title, start).unwrap();
+        assert_eq!(
+            a.id,
+            "20261019-090507-deploy-with-redacted-github-token-now"
+        );
+        assert!(!a.id.contains(&token[4..12].to_lowercase()), "{}", a.id);
+        assert!(a.path.ends_with(&a.id));
+        let b = create_session_dir(dir.path(), &title, start).unwrap();
+        assert_eq!(b.id, format!("{}-2", a.id));
+        // Only secrets are redacted: emails and hosts in a title stay.
+        let c = create_session_dir(dir.path(), "mail user@example.com", start).unwrap();
+        assert_eq!(c.id, "20261019-090507-mail-user-example-com");
+        let d = create_session_dir(dir.path(), "login password=hunter2", start).unwrap();
+        assert_eq!(
+            d.id,
+            "20261019-090507-login-password-redacted-password-assignm"
+        );
     }
 
     #[test]
@@ -863,10 +1031,6 @@ mod tests {
 
     /// `last` is the session started last, also among ids of one second.
     #[test]
-    #[ignore = "known bug: ids sort as text, so `<base>-10` comes before `<base>-9` \
-                and `last` picks the 9th of 10 sessions started in the same second \
-                with the same title (and between titles in one second, the slug \
-                decides); needs a sort on the start time, not a test change"]
     fn last_is_the_latest_of_many_in_one_second() {
         let dir = tempfile::tempdir().unwrap();
         let start = datetime!(2026-10-19 09:05:07 +2);
@@ -881,6 +1045,92 @@ mod tests {
             .map(|s| s.id)
             .collect();
         assert_eq!(listed, ids, "oldest first");
+    }
+
+    fn write_meta(dir: &Path, started_at: OffsetDateTime) {
+        Meta {
+            schema_version: SCHEMA_VERSION,
+            title: "t".into(),
+            host: "h".into(),
+            user: "user".into(),
+            shell: "/bin/bash".into(),
+            cwd: "/home/user".into(),
+            started_at: ts(started_at),
+            ended_at: None,
+            track_files: false,
+        }
+        .write(dir)
+        .unwrap();
+    }
+
+    /// Sessions are ordered by `started_at` in `meta.json`, not by id: in
+    /// one second the slug would decide, and a clock or time zone change
+    /// can make an id look older than it is.
+    #[test]
+    fn sessions_are_ordered_by_their_start_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let second = datetime!(2026-10-19 09:05:07 UTC);
+        let zebra = create_session_dir(dir.path(), "zebra", second).unwrap();
+        let apple = create_session_dir(dir.path(), "apple", second).unwrap();
+        write_meta(&zebra.path, second + time::Duration::milliseconds(100));
+        write_meta(&apple.path, second + time::Duration::milliseconds(900));
+        // Its id says 08:00, but it started after the others (the clock or
+        // the time zone changed in between).
+        let early_id =
+            create_session_dir(dir.path(), "moved", datetime!(2026-10-19 08:00 UTC)).unwrap();
+        write_meta(&early_id.path, second + time::Duration::SECOND);
+
+        let ids = |dir: &Path| -> Vec<String> {
+            list_sessions(dir)
+                .unwrap()
+                .into_iter()
+                .map(|s| s.id)
+                .collect()
+        };
+        assert_eq!(
+            ids(dir.path()),
+            [zebra.id.as_str(), &apple.id, &early_id.id]
+        );
+        assert_eq!(find_session(dir.path(), "last").unwrap().id, early_id.id);
+
+        // Without a readable `meta.json`, the time in the id is used; a
+        // folder with neither goes first, so it is never `last`.
+        fs::create_dir(dir.path().join("not-a-session")).unwrap();
+        let no_meta = dir.path().join("20261019-120000-no-meta");
+        fs::create_dir(&no_meta).unwrap();
+        fs::write(no_meta.join(META_FILE), "{ damaged").unwrap();
+        assert_eq!(
+            ids(dir.path()),
+            [
+                "not-a-session",
+                zebra.id.as_str(),
+                &apple.id,
+                &early_id.id,
+                "20261019-120000-no-meta"
+            ]
+        );
+    }
+
+    #[test]
+    fn id_suffixes_compare_as_numbers() {
+        assert_eq!(
+            split_suffix("20261019-090507-same"),
+            ("20261019-090507-same", 1)
+        );
+        assert_eq!(
+            split_suffix("20261019-090507-same-2"),
+            ("20261019-090507-same", 2)
+        );
+        assert_eq!(
+            split_suffix("20261019-090507-same-10"),
+            ("20261019-090507-same", 10)
+        );
+        // Not a suffix bbx adds.
+        assert_eq!(split_suffix("a-1"), ("a-1", 1));
+        assert_eq!(split_suffix("a-02"), ("a-02", 1));
+        assert_eq!(split_suffix("a-+3"), ("a-+3", 1));
+        assert_eq!(split_suffix("a-99999999999"), ("a-99999999999", 1));
+        assert_eq!(split_suffix("plain"), ("plain", 1));
     }
 
     #[test]

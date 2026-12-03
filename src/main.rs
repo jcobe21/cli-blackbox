@@ -60,6 +60,14 @@ fn ignore_closed_pipe(result: Result<()>) -> Result<()> {
     }
 }
 
+/// Damaged lines in `events.jsonl` are skipped so the rest of the session
+/// still shows (QA-07); one line on stderr says so, wherever stdout goes.
+fn warn_skipped_lines(lines: &[usize]) {
+    if let Some(summary) = store::bad_lines_summary(lines) {
+        say!("bbx: warning: {summary}");
+    }
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
@@ -97,6 +105,7 @@ fn main() -> Result<()> {
             let session = store::resolve_session(&sessions, &id)?;
             // Lenient: a damaged session should still show what it can.
             let loaded = report::load_with(&session, true)?;
+            warn_skipped_lines(&loaded.skipped_lines);
             let mut out = std::io::stdout().lock();
             let printed = match cmd {
                 Some(n) => view::show_command(&mut out, &loaded, n),
@@ -145,8 +154,9 @@ fn main() -> Result<()> {
             // On unless the user explicitly opts out (privacy by default).
             let redactor = (!no_redact).then(|| redact::Redactor::new(scope));
             // report.md first, always: the write-up is extra and may fail.
-            let (path, redaction) = report::write(&session, local, redactor)?;
-            say!("{}", redaction.summary());
+            let (path, reported) = report::write(&session, local, redactor)?;
+            warn_skipped_lines(&reported.skipped_lines);
+            say!("{}", reported.redaction.summary());
             say!("bbx: report written to {}", path.display());
             let Some(llm) = llm else {
                 return Ok(());

@@ -36,7 +36,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 /// What a [`Redactor`] looks for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -185,6 +185,9 @@ struct Spec {
     /// Second look at the part to replace, for what a regex can't say
     /// (entropy, "not a `$VARIABLE`").
     check: fn(&str) -> bool,
+    /// Look at the whole match, for when the words around the value decide
+    /// (`public key: …` is kept). True keeps the match as it is.
+    keep: fn(&Captures<'_>) -> bool,
 }
 
 struct Rule {
@@ -192,6 +195,7 @@ struct Rule {
     pii: bool,
     regex: Regex,
     check: fn(&str) -> bool,
+    keep: fn(&Captures<'_>) -> bool,
 }
 
 /// Groups that hold the secret, by preference. Alternatives of one pattern
@@ -213,7 +217,11 @@ impl Rule {
                 continue;
             };
             let secret = m.as_str();
-            if secret.is_empty() || secret.starts_with(PLACEHOLDER_START) || !(self.check)(secret) {
+            if secret.is_empty()
+                || secret.starts_with(PLACEHOLDER_START)
+                || !(self.check)(secret)
+                || (self.keep)(&caps)
+            {
                 continue;
             }
             out.push_str(&text[last..m.start()]);
@@ -265,6 +273,18 @@ const QUOTED_COLON_VALUE: &str = r#"[ \t]*:[ \t]*(?:"(?P<s>[^"\n]*)"|'(?P<s2>[^'
 /// `-p"a b"` goes whole) or a bare word.
 const FLAG_VALUE: &str = r#"(?:"(?P<s>[^"\n]*)"|'(?P<s2>[^'\n]*)'|(?P<s3>[^\s;&|]+))"#;
 
+/// How private keys start in base64, for a key body without its BEGIN
+/// line: OpenSSH (`openssh-key-v1`), PKCS#1 RSA, PKCS#8 RSA, PKCS#8 EC,
+/// PKCS#8 Ed25519/X25519, SEC1 EC (P-256, P-384, P-521). Certificates and
+/// public keys start differently (`MIIDdzCCA…`, `MIIBIjAN…`).
+const PRIVATE_KEY_STARTS: &str = concat!(
+    r"b3BlbnNzaC1rZXktdjE",
+    r"|MII[A-Za-z0-9+/]{3}IBA(?:AK|DAN)",
+    r"|MIG[A-Za-z0-9+/]AgEAMBMG",
+    r"|MC4CAQAwBQYDK2V[wu]",
+    r"|MHcCAQEE|MIGkAgEBBD|MIHcAgEBBE",
+);
+
 const BEGIN_KEY: &str = r"-----BEGIN[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----";
 const END_KEY: &str = r"-----END[ A-Z0-9]*PRIVATE KEY(?: BLOCK)?-----";
 
@@ -275,6 +295,7 @@ fn spec(id: &'static str, pattern: impl Into<String>, check: fn(&str) -> bool) -
         pii: false,
         pattern: pattern.into(),
         check,
+        keep: never,
     }
 }
 
@@ -296,6 +317,25 @@ fn specs() -> Vec<Spec> {
             "private-key",
             format!(r"(?m)(?:^[ \t+]*[A-Za-z0-9+/=]{{16,}}[ \t]*\r?\n)+[ \t+]*{END_KEY}"),
             always,
+        ),
+        // A key body without its BEGIN line (`cat` of a key with the
+        // first line cut, a key pasted on its own): DER and OpenSSH private
+        // keys start with a few fixed bytes, so their base64 does too. The
+        // following base64 lines go with it.
+        spec(
+            "private-key",
+            format!(
+                r"(?m)^[ \t+]*(?:{PRIVATE_KEY_STARTS})[A-Za-z0-9+/=]*(?:[ \t]*\r?\n[ \t+]*[A-Za-z0-9+/=]{{16,}})*"
+            ),
+            always,
+        ),
+        // A text that is nothing but one 32-byte key in base64: `cat wg.key`,
+        // `wg genkey`. (`wg pubkey` prints the same shape; redacting a public
+        // key costs a placeholder, keeping a private one would leak it.)
+        spec(
+            "private-key",
+            r"\A[ \t\r\n]*(?P<s>[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=)[ \t\r\n]*\z",
+            letters_and_digits,
         ),
         spec(
             "aws-access-key",
@@ -352,6 +392,13 @@ fn specs() -> Vec<Spec> {
             always,
         ),
         spec("npm-token", r"\bnpm_[A-Za-z0-9]{36}\b", always),
+        // HashiCorp Vault service, batch and recovery tokens.
+        spec("vault-token", r"\bhv[sbr]\.[A-Za-z0-9_-]{24,}", always),
+        spec(
+            "huggingface-token",
+            r"\bhf_[A-Za-z0-9]{34}\b",
+            mixed_case_or_digits,
+        ),
         // `scheme://user:pass@host` keeps the user and host. The password
         // runs to the last `@` before the path, so `p@ss` goes whole.
         spec(
@@ -420,6 +467,16 @@ fn specs() -> Vec<Spec> {
             r"(?m)^[ \t]*(?:machine[ \t]+\S+|default)(?:[ \t]*\r?\n)?(?:[ \t]+(?:login|account)[ \t]+\S+(?:[ \t]*\r?\n)?)*[ \t]+password[ \t]+(?P<s>\S+)(?:[ \t]*\r?$|[ \t]+(?:login|account|machine|default|macdef)\b)",
             is_value,
         ),
+        // ~/.pgpass: `host:port:database:user:password`, one per line. The
+        // port is digits or `*`, the database and user start with a letter
+        // (or are `*`), and the password ends the line (its own `:` are
+        // escaped as `\:`), so MAC addresses, times and `grep -n` output
+        // don't look like one.
+        spec(
+            "pgpass-password",
+            r"(?m)^[ \t]*[^:\s#]+:(?:[0-9]{1,5}|\*):(?:\*|[A-Za-z_][^:\s]*):(?:\*|[A-Za-z_][^:\s]*):(?P<s>(?:[^:\s\\]|\\.)+)[ \t]*\r?$",
+            is_value,
+        ),
         spec(
             "password-assignment",
             format!("(?i){PASSWORD_KEY}{ASSIGN_VALUE}"),
@@ -459,13 +516,19 @@ fn specs() -> Vec<Spec> {
         // A random-looking word right after a secret-ish word: `API key:
         // Zx8Qp2…`, `FOO_KEY=…`, `session id 3fa9…`. The entropy check and
         // the keyword together keep SHAs and UUIDs in plain output.
-        spec(
-            "high-entropy",
-            format!(
-                r#"{ENTROPY_KEY}(?:[ \t]*(?:=>|:=|[:=])[ \t]*|[ \t]+(?:(?:is|was)[ \t]*:?[ \t]*)?)["']?(?P<s>[A-Za-z0-9+/_=~-]{{20,}})"#
-            ),
-            high_entropy,
-        ),
+        // The word before the keyword is matched too, so `public key: …`
+        // and `kernel signing key: <hex>` can be kept (see
+        // [`public_or_an_id`]).
+        Spec {
+            keep: public_or_an_id,
+            ..spec(
+                "high-entropy",
+                format!(
+                    r#"(?:\b(?P<pre>(?i:public|pub|signing))[ \t]+)?(?P<k>{ENTROPY_KEY})(?:[ \t]*(?:=>|:=|[:=])[ \t]*|[ \t]+(?:(?:is|was)[ \t]*:?[ \t]*)?)["']?(?P<s>[A-Za-z0-9+/_=~-]{{20,}})"#
+                ),
+                high_entropy,
+            )
+        },
         Spec {
             pii: true,
             ..spec(
@@ -503,6 +566,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             // builds each one, so this can't fail at run time.
             regex: compile(&spec.pattern).expect("built-in redaction pattern compiles"),
             check: spec.check,
+            keep: spec.keep,
         })
         .collect()
 });
@@ -511,6 +575,60 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 
 fn always(_: &str) -> bool {
     true
+}
+
+fn never(_: &Captures<'_>) -> bool {
+    false
+}
+
+/// For the entropy rule: a public key (`public key: …`, `publicKey=…`,
+/// `pub_key …`), a certificate's id (`kernel signing key: <hex>` in dmesg)
+/// or a UUID after `session id` names something, it isn't a secret.
+fn public_or_an_id(caps: &Captures<'_>) -> bool {
+    let value = caps.name("s").map_or("", |m| m.as_str());
+    let pre = caps
+        .name("pre")
+        .map_or(String::new(), |m| m.as_str().to_ascii_lowercase());
+    let key: String = caps
+        .name("k")
+        .map_or("", |m| m.as_str())
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let public = pre.starts_with("pub") || key.starts_with("publickey") || key == "pubkey";
+    let certificate_id = pre == "signing" && value.chars().all(|c| c.is_ascii_hexdigit());
+    let session_uuid =
+        (key.ends_with("session") || key.ends_with("sessionid") || key == "sid") && is_uuid(value);
+    public || certificate_id || session_uuid
+}
+
+/// `550e8400-e29b-41d4-a716-446655440000`: 8-4-4-4-12 hex digits.
+fn is_uuid(v: &str) -> bool {
+    let parts: Vec<&str> = v.split('-').collect();
+    parts.len() == 5
+        && parts
+            .iter()
+            .zip([8, 4, 4, 4, 12])
+            .all(|(p, n)| p.len() == n && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// A call in source code: `getpass.getpass()`, `input(` and
+/// `getpass(prompt=` (a quoted argument ends the bare word),
+/// `rpassword::read_password()?`. The value is computed when the code
+/// runs; the text has no secret in it. Something in the parentheses that
+/// isn't cut by a quote (`Pa55(word)`) doesn't count.
+fn is_call(v: &str) -> bool {
+    let Some((name, args)) = v.split_once('(') else {
+        return false;
+    };
+    let ends_like_a_call = args.is_empty() || args.starts_with(')') || args.ends_with('=');
+    name.len() >= 2
+        && name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | ':'))
+        && ends_like_a_call
 }
 
 /// False for things that stand for a value rather than being one: a
@@ -533,7 +651,7 @@ fn is_value(v: &str) -> bool {
                     .chars()
                     .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
         });
-    let template = v.starts_with("$(") || v.starts_with("{{") || v.starts_with("${{");
+    let template = v.starts_with("$(") || v.starts_with("{{") || v.starts_with("${{") || is_call(v);
     let mask = v.chars().all(|c| matches!(c, '*' | '•' | '●'));
     let placeholder = v.starts_with('<') && v.ends_with('>');
     // `(using password: YES)` is MySQL saying whether one was given.
@@ -571,6 +689,15 @@ fn flag_value(v: &str) -> bool {
 fn not_auth_scheme(v: &str) -> bool {
     let schemes = ["bearer", "basic", "token", "digest", "negotiate", "apikey"];
     is_value(v) && !schemes.iter().any(|s| v.eq_ignore_ascii_case(s))
+}
+
+/// Hugging Face tokens are letters, upper and lower case mixed: a name in
+/// one case (`hf_` plus a lowercase word) isn't one.
+fn mixed_case_or_digits(v: &str) -> bool {
+    let upper = v.chars().any(|c| c.is_ascii_uppercase());
+    let lower = v.chars().any(|c| c.is_ascii_lowercase());
+    let digit = v.chars().any(|c| c.is_ascii_digit());
+    (upper && lower) || (digit && (upper || lower))
 }
 
 fn letters_and_digits(v: &str) -> bool {
@@ -1065,6 +1192,128 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn vault_and_hugging_face_tokens() {
+        let vault = format!("hvs.CAESI{}", "Zx8Qp2Lm4Vn7Rt1Ks9Wd_-".repeat(4));
+        redacts(
+            &format!("$ echo {vault}\n{vault}"),
+            "$ echo [REDACTED:vault-token]\n[REDACTED:vault-token]",
+        );
+        redacts(
+            &format!("hvb.{}", "AAAAAQ".repeat(10)),
+            "[REDACTED:vault-token]",
+        );
+        redacts(
+            &format!("recovery: hvr.{}", "Zx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6"),
+            "recovery: [REDACTED:vault-token]",
+        );
+        let hf = format!("hf_{}", "ZxQpLmVnRtKsWdFgHjKlZxCvBnMaSdFgHj");
+        redacts(&format!("echo {hf}"), "echo [REDACTED:huggingface-token]");
+        redacts(
+            &format!("login with hf_{}", "aB3dE6".repeat(5) + "aB3d"),
+            "login with [REDACTED:huggingface-token]",
+        );
+        // Names, not tokens.
+        keeps("hvs.short and hvx.Zx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6Hj0");
+        keeps("from huggingface_hub import hf_hub_download; hf_transfer");
+        keeps(&format!("hf_{}", "a".repeat(34)));
+    }
+
+    /// `~/.pgpass` lines, and lines that only look like them.
+    #[test]
+    fn pgpass_lines() {
+        redacts(
+            "db.example.com:5432:app:user:Tr0ub4dor",
+            "db.example.com:5432:app:user:[REDACTED:pgpass-password]",
+        );
+        redacts(
+            "$ cat ~/.pgpass\nlocalhost:*:*:postgres:correct\\:horse\n*:5433:test_db:user:hunter2  \n",
+            "$ cat ~/.pgpass\nlocalhost:*:*:postgres:[REDACTED:pgpass-password]\n*:5433:test_db:user:[REDACTED:pgpass-password]  \n",
+        );
+        keeps("aa:bb:cc:dd:ee:ff\n12:34:56:78:9a:bc\nfe80:0:0:0:1");
+        keeps("10:20:30:40:50\n2026-12-03 10:20:30");
+        keeps("src/main.rs:42:5: error: expected `;`");
+        keeps("PGPASSFILE=/home/user/.pgpass");
+        keeps("localhost:5432:app:user:$PGPASSWORD");
+    }
+
+    /// Key bodies without their BEGIN line, and keys alone in a file.
+    #[test]
+    fn bare_private_keys() {
+        // `tail -n +2 id_ed25519`, PKCS#1, PKCS#8 (RSA, EC, Ed25519), SEC1.
+        for body in [
+            "b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtz\nc2gtZWQyNTUxOQAAACBVdGhlc2VhcmVub3RyZWFsa2V5c2F0YWxsYWJjZGVmZw",
+            "MIIEowIBAAKCAQEAx5Zx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6Hj0Kl5Zx7Cv1Bn2Mq3Wr4\nAbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+            "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQDHlnHxCnYubhWf",
+            "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgZx8Qp2Lm4Vn7Rt1K",
+            "MC4CAQAwBQYDK2VwBCIEIFZx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6Hj0Kl5Zx7Cv1Bn2Mq",
+            "MHcCAQEEIFZx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6Hj0Kl5Zx7Cv1Bn2MqoAoGCCqGSM49",
+        ] {
+            redacts(
+                &format!("$ tail -n +2 key\n{body}\n-- more --"),
+                "$ tail -n +2 key\n[REDACTED:private-key]\n-- more --",
+            );
+        }
+        // A WireGuard key alone: `cat wg.key`, `wg genkey`.
+        let wg = "Zx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6Hj0Kl5Zx7Cv1Bn2MqoA=";
+        redacts(&format!("{wg}\n"), "[REDACTED:private-key]\n");
+        // The same shape among other output is a public key in a listing.
+        keeps(&format!("peer: {wg}\n  endpoint: 192.0.2.1:51820"));
+        // Certificates and public keys start differently.
+        keeps("MIIDdzCCAl+gAwIBAgIEZx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6Hj0Kl5Zx7Cv1Bn2Mq");
+        keeps("MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAx5Zx8Qp2Lm4Vn7Rt1Ks");
+        keeps("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFZx8Qp2Lm4Vn7Rt1Ks9Wd3 user@host");
+    }
+
+    /// Words near a random-looking value that say it isn't a secret
+    /// (found in the 2026-11-27 validation run).
+    #[test]
+    fn public_keys_and_ids_are_kept() {
+        keeps(
+            "[    0.912345] Loaded X.509 cert 'Fedora kernel signing key: 6a1b2c3d4e5f60718293a4b5c6d7e8f901234567'",
+        );
+        keeps("interface: wg0\n  public key: Zx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6Hj0Kl5Zx7Cv1Bn2MqoA=\n  private key: (hidden)");
+        keeps("publicKey=Zx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6 pub_key: Zx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6");
+        keeps("new session id: 3fa9c1d2-e8b7-4a6f-9e0d-1c2b3a4f5e6d");
+        keeps(r#"{"sessionId": "3fa9c1d2-e8b7-4a6f-9e0d-1c2b3a4f5e6d"}"#);
+        // The same words with a secret-shaped value still count.
+        redacts(
+            "signing key: Zx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6",
+            "signing key: [REDACTED:high-entropy]",
+        );
+        redacts(
+            "API key: 3fa9c1d2-e8b7-4a6f-9e0d-1c2b3a4f5e6d",
+            "API key: [REDACTED:high-entropy]",
+        );
+        redacts(
+            "publish_token: Zx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6",
+            "publish_token: [REDACTED:secret-assignment]",
+        );
+        redacts(
+            "session id 3fa9c1d2e8b74a6f9e0d1c2b",
+            "session id [REDACTED:high-entropy]",
+        );
+    }
+
+    /// A password read by the code at run time isn't in the text.
+    #[test]
+    fn code_that_reads_a_password_is_kept() {
+        keeps("password = getpass.getpass()");
+        keeps("password = getpass()\npassword = getpass.getpass(prompt='Password: ')");
+        keeps("db_password = input(\"DB password: \")");
+        keeps("let password = rpassword::read_password()?;");
+        keeps("PASSWORD=os.environ.get('PGPASSWORD')");
+        // Parentheses inside a literal password don't make it code.
+        redacts(
+            "password = Pa55(word)",
+            "password = [REDACTED:password-assignment]",
+        );
+        redacts(
+            "password = \"getpass\"",
+            "password = \"[REDACTED:password-assignment]\"",
+        );
+    }
+
+    #[test]
     fn high_entropy_only_next_to_a_keyword() {
         redacts(
             "Your API key is: Zx8Qp2Lm4Vn7Rt1Ks9Wd",
@@ -1223,6 +1472,8 @@ pub(crate) mod tests {
                     .to_string(),
             ),
             ("NPM", format!("npm_{}", "Zx8Qp2Lm4Vn7Rt1Ks9Wd3Fg6Hj0Kl5Zx7Cv1")),
+            ("VAULT", format!("hvs.{}", "CAESIZx8Qp2Lm4Vn7Rt1Ks9Wd".repeat(3))),
+            ("HF", format!("hf_{}", "ZxQpLmVnRtKsWdFgHjKlZxCvBnMaSdFgHj")),
             (
                 "KEY",
                 "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAx5Zx8Qp2\n-----END RSA PRIVATE KEY-----"
@@ -1361,6 +1612,9 @@ mod prop_tests {
             (body("[A-Za-z0-9_-]{10,20}"), "[A-Za-z0-9_-]{0,20}")
                 .prop_map(|(b, sig)| (format!("eyJhbGciOiJIUzI1NiJ9.eyJ{b}.{sig}"), b)),
             body("[A-Za-z0-9]{34}").prop_map(|b| (format!("npm_{b}"), b)),
+            (prop::sample::select(vec!["s", "b", "r"]), body("[A-Za-z0-9_-]{22,90}"))
+                .prop_map(|(k, b)| (format!("hv{k}.{b}"), b)),
+            body("[a-z]{32}").prop_map(|b| (format!("hf_{b}"), b)),
             "[A-Z0-9]{14}".prop_map(|b| (format!("AKIAA7{b}"), format!("A7{b}"))),
             body("[A-Za-z0-9/+=]{38}")
                 .prop_map(|b| (format!("aws_secret_access_key = {b}"), b)),

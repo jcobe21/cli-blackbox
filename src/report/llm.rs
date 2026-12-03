@@ -1139,6 +1139,7 @@ mod tests {
             entries,
             warnings,
             redaction: Redaction::Off,
+            skipped_lines: Vec::new(),
         }
     }
 

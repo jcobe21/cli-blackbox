@@ -7,7 +7,7 @@ use time::format_description::BorrowedFormatItem;
 use time::macros::format_description;
 use time::UtcOffset;
 
-use super::{count_commands, format_duration};
+use super::{count_commands, escape_controls, escape_controls_keep_lines, format_duration};
 use crate::report::compact;
 use crate::report::{Command, Entry, Session};
 use crate::store::{self, Change, FileChange, Meta, SessionDir, Skip, Timestamp};
@@ -100,7 +100,7 @@ fn short_path(path: &str, cwd: &str) -> String {
 }
 
 fn file_line(f: &FileChange, cwd: &str) -> String {
-    let name = short_path(&f.path, cwd);
+    let name = escape_controls(&short_path(&f.path, cwd)).into_owned();
     let verb = match f.change {
         Change::Created => "created",
         Change::Modified => "modified",
@@ -178,17 +178,20 @@ pub fn show(
         .at_offset(local)
         .format(STARTED_FORMAT)
         .unwrap_or_else(|_| "?".into());
-    writeln!(out, "{}", p.bold(&session.meta.title))?;
+    // Titles, notes and names are the user's text: escape their control
+    // characters so printing them can't drive the terminal.
+    writeln!(out, "{}", p.bold(&escape_controls(&session.meta.title)))?;
     writeln!(
         out,
         "{}",
         p.dim(&format!(
             "{} · {started} · {duration} · {} commands, {failed} failed",
-            session.meta.host,
+            escape_controls(&session.meta.host),
             commands.len(),
         ))
     )?;
     for w in &session.warnings {
+        let w = escape_controls_keep_lines(w);
         writeln!(out, "{}", p.yellow(&format!("warning: {w}")))?;
     }
     writeln!(out)?;
@@ -209,7 +212,8 @@ pub fn show(
                 }
                 shown += 1;
                 if cwd != Some(c.cwd.as_str()) {
-                    writeln!(out, "{}", p.dim(&format!("       in {}", c.cwd)))?;
+                    let dir = escape_controls(&c.cwd);
+                    writeln!(out, "{}", p.dim(&format!("       in {dir}")))?;
                     cwd = Some(&c.cwd);
                 }
                 let (text, paint) = status(c);
@@ -219,7 +223,7 @@ pub fn show(
                     stamp(p, c.started_at, start),
                     p.dim(&format!("{:>width$}", duration_text(c))),
                     paint(p, &format!("{text:<3}")),
-                    c.cmd,
+                    escape_controls_keep_lines(&c.cmd),
                 )?;
                 for f in &c.files {
                     writeln!(out, "         {}", p.dim(&file_line(f, &c.cwd)))?;
@@ -233,10 +237,12 @@ pub fn show(
                 }
             }
             Entry::Note { at, text } if !opts.failed => {
+                let text = escape_controls_keep_lines(text);
                 writeln!(out, "{}  📝 {text}", stamp(p, *at, start))?;
             }
             Entry::Attachment { at, stored_as, .. } if !opts.failed => {
-                writeln!(out, "{}  📎 {stored_as}", stamp(p, *at, start))?;
+                let name = escape_controls(stored_as);
+                writeln!(out, "{}  📎 {name}", stamp(p, *at, start))?;
             }
             _ => {}
         }
@@ -364,6 +370,7 @@ mod tests {
             },
             entries,
             warnings: Vec::new(),
+            skipped_lines: Vec::new(),
             redaction: crate::report::Redaction::Off,
         }
     }
@@ -471,6 +478,52 @@ mod tests {
             ..Default::default()
         };
         assert!(render(&sample(true), opts).contains("\x1b[31m"));
+    }
+
+    /// Titles, notes, names and commands are the user's text and may hold
+    /// control characters (typed with Ctrl-V, or a crafted session): they
+    /// are written out, so `bbx show` can't clear the screen or ring a bell.
+    #[test]
+    fn control_characters_are_written_out() {
+        let mut s = session(
+            vec![
+                Entry::Command(command(1, "printf '\x1b[2J'\tx", "/tmp/\x07", 1, Some(2))),
+                Entry::Note {
+                    at: at(3),
+                    text: "ring\x07 the\r\x1b]0;title\x1b\\ bell\nsecond line".into(),
+                },
+                Entry::Attachment {
+                    at: at(4),
+                    original_path: "/home/user/a\x1bb.png".into(),
+                    stored_as: "attachments/a\x1bb\u{9b}.png".into(),
+                },
+            ],
+            true,
+        );
+        s.meta.title = "title \x1b[31mred\x1b[0m\x7f".into();
+        s.meta.host = "lab\x08pc".into();
+        let out = render(&s, ShowOptions::default());
+        assert!(
+            !out.chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\t')),
+            "{out:?}"
+        );
+        insta::assert_snapshot!(out);
+    }
+
+    #[test]
+    fn escaping_control_characters() {
+        use super::super::{escape_controls, escape_controls_keep_lines};
+        assert_eq!(escape_controls("plain\ttext ñ"), "plain\ttext ñ");
+        assert!(matches!(
+            escape_controls("plain"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        assert_eq!(
+            escape_controls("\x1b[1m\x07\x00\x7f\r\n\u{9b}"),
+            r"\e[1m\x07\x00\x7f\r\n\u{9b}"
+        );
+        assert_eq!(escape_controls_keep_lines("a\nb\x1b"), "a\nb\\e");
     }
 
     #[test]
