@@ -455,9 +455,10 @@ fn reproduce(md: &mut String, session: &Session, commands: &[&Command]) {
         // Every part counts: `cd BSP && rm -r old` must not be dropped as a `cd`.
         let parts: Vec<&str> = command_parts(&c.cmd).collect();
         let changes_dir = parts.contains(&"cd");
+        // `bbx note`/`bbx attach` annotate the session; they are not steps.
         if parts
             .iter()
-            .all(|p| *p == "cd" || (VIEWERS.contains(p) && !redirects))
+            .all(|p| *p == "cd" || *p == "bbx" || (VIEWERS.contains(p) && !redirects))
         {
             continue;
         }
@@ -1320,6 +1321,31 @@ mod tests {
         let script = md.split("## How to reproduce").nth(1).unwrap();
         assert_eq!(script.matches("cd /w").count(), 1, "{script}");
         assert!(script.contains("touch a"), "{script}");
+    }
+
+    /// `bbx note` and `bbx attach` annotate the session: they are not steps
+    /// to repeat, so "How to reproduce" leaves them out.
+    #[test]
+    fn reproduce_leaves_out_bbx_itself() {
+        let commands = vec![
+            command(1, r#"bbx note "swapped the cable""#, "/w", 0, Some(0)),
+            command(2, "bbx attach scope.png", "/w", 1, Some(1)),
+            command(3, "make flash", "/w", 2, Some(2)),
+        ];
+        let session = Session {
+            id: "20261203-100000-b".into(),
+            dir: PathBuf::from("/data/sessions/20261203-100000-b"),
+            meta: meta(false),
+            entries: commands.into_iter().map(Entry::Command).collect(),
+            warnings: Vec::new(),
+            skipped_lines: Vec::new(),
+            redaction: nothing_found(),
+        };
+        let md = render(&session, UtcOffset::UTC);
+        let script = md.split("## How to reproduce").nth(1).unwrap();
+        assert!(script.contains("make flash"), "{script}");
+        assert!(!script.contains("bbx note"), "{script}");
+        assert!(!script.contains("bbx attach"), "{script}");
     }
 
     /// What "What failed" says after a failure, for each kind of next try.
