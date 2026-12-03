@@ -76,15 +76,6 @@ fn note_outside_a_session_says_where_to_go() {
 }
 
 #[test]
-fn report_llm_pass_is_not_implemented_yet() {
-    bbx()
-        .args(["report", "x", "--llm", "ollama"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("`--llm` is not implemented yet"));
-}
-
-#[test]
 fn report_for_an_unknown_session_says_where_to_look() {
     let data = tempfile::tempdir().unwrap();
     bbx()
@@ -614,4 +605,215 @@ fn report_no_redact_and_redact_pii_conflict() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("cannot be used with"));
+}
+
+// ---- bbx report --llm, against a fake HTTP server on 127.0.0.1 ----------
+
+/// A one-request HTTP server: answers `body` with status 200 and returns
+/// the request (head and body) it received through the join handle.
+fn fake_llm(body: &'static str) -> (String, std::thread::JoinHandle<(String, String)>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let (mut head, mut length) = (String::new(), 0usize);
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = v.trim().parse().unwrap();
+            }
+            head.push_str(&line);
+        }
+        let mut request = vec![0; length];
+        reader.read_exact(&mut request).unwrap();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        (head, String::from_utf8(request).unwrap())
+    });
+    (url, handle)
+}
+
+/// A loopback URL where nothing listens.
+fn closed_port() -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", listener.local_addr().unwrap())
+}
+
+const OLLAMA_OK: &str = r###"{"model":"llama3.2","message":{"role":"assistant","content":"## Summary\n\nA token was exported (#1)."},"done":true,"done_reason":"stop"}"###;
+const ANTHROPIC_OK: &str = r###"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"## Summary\n\nA token was exported (#1)."}],"stop_reason":"end_turn"}"###;
+
+fn bbx_llm(data: &std::path::Path) -> Command {
+    let mut cmd = bbx();
+    cmd.env("BBX_DATA_DIR", data)
+        .env_remove("BBX_OLLAMA_URL")
+        .env_remove("BBX_OLLAMA_MODEL")
+        .env_remove("BBX_ANTHROPIC_URL")
+        .env_remove("BBX_ANTHROPIC_MODEL")
+        .env_remove("ANTHROPIC_API_KEY");
+    cmd
+}
+
+#[test]
+fn report_llm_ollama_writes_a_redacted_write_up() {
+    let data = tempfile::tempdir().unwrap();
+    let token = format!("ghp_{}", "aB3dE6".repeat(6));
+    let dir = session_with_secrets(data.path(), &token);
+    let (url, server) = fake_llm(OLLAMA_OK);
+    // --no-redact keeps report.md as recorded, but never the prompt.
+    bbx_llm(data.path())
+        .args(["report", "last", "--llm", "ollama", "--no-redact"])
+        .env("BBX_OLLAMA_URL", &url)
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "--no-redact applies to report.md only; the LLM prompt is redacted",
+        ))
+        .stderr(predicate::str::contains("bbx: LLM write-up written to"));
+    let (head, body) = server.join().unwrap();
+    assert!(head.starts_with("POST /api/chat "), "{head}");
+    assert!(
+        !body.contains(&token) && !body.contains("hunter2"),
+        "{body}"
+    );
+    assert!(body.contains("[REDACTED:github-token]"), "{body}");
+
+    let report = std::fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(report.contains(&token), "report.md honours --no-redact");
+    let write_up = std::fs::read_to_string(dir.join("report-llm.md")).unwrap();
+    assert!(write_up.starts_with("# leaky (LLM write-up)"), "{write_up}");
+    assert!(
+        write_up.contains("A token was exported (#1)."),
+        "{write_up}"
+    );
+    assert!(write_up.contains("2 secrets (1 github-token, 1 password-assignment) replaced"));
+}
+
+#[test]
+fn report_llm_failure_keeps_report_md() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture(data.path(), "20261022-140000-a", "a");
+    bbx_llm(data.path())
+        .args(["report", "last", "--llm", "ollama", "--timeout", "5"])
+        .env("BBX_OLLAMA_URL", closed_port())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("bbx: report written to"))
+        .stderr(predicate::str::contains(
+            "Ollama is not running at http://127.0.0.1:",
+        ))
+        .stderr(predicate::str::contains("report.md was written"));
+    assert!(dir.join("report.md").exists());
+    assert!(!dir.join("report-llm.md").exists());
+}
+
+#[test]
+fn report_llm_anthropic_needs_a_key_and_a_yes() {
+    let data = tempfile::tempdir().unwrap();
+    let dir = fixture(data.path(), "20261022-140000-a", "a");
+    // Nothing listens: if bbx tried to send, the error would say so.
+    let nowhere = closed_port();
+    bbx_llm(data.path())
+        .args(["report", "last", "--llm", "anthropic"])
+        .env("BBX_ANTHROPIC_URL", &nowhere)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("ANTHROPIC_API_KEY is not set"));
+    assert!(dir.join("report.md").exists());
+
+    bbx_llm(data.path())
+        .args(["report", "last", "--llm", "anthropic"])
+        .env("BBX_ANTHROPIC_URL", &nowhere)
+        .env("ANTHROPIC_API_KEY", "test-key-not-real")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "bbx: this sends the session off this machine",
+        ))
+        .stderr(predicate::str::contains(
+            "no terminal to ask in; pass --yes",
+        ))
+        .stderr(predicate::str::contains("connection refused").not());
+    assert!(!dir.join("report-llm.md").exists());
+}
+
+#[test]
+fn report_llm_anthropic_with_yes_sends_a_redacted_prompt() {
+    let data = tempfile::tempdir().unwrap();
+    let token = format!("ghp_{}", "aB3dE6".repeat(6));
+    let dir = session_with_secrets(data.path(), &token);
+    let (url, server) = fake_llm(ANTHROPIC_OK);
+    bbx_llm(data.path())
+        .args([
+            "report",
+            "last",
+            "--llm",
+            "anthropic",
+            "--yes",
+            "--model",
+            "claude-haiku-5-5",
+        ])
+        .env("BBX_ANTHROPIC_URL", &url)
+        .env("ANTHROPIC_API_KEY", "test-key-not-real")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("--yes given, sending."));
+    let (head, body) = server.join().unwrap();
+    let head = head.to_ascii_lowercase();
+    assert!(head.starts_with("post /v1/messages "), "{head}");
+    assert!(head.contains("x-api-key: test-key-not-real"), "{head}");
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(json["model"], "claude-haiku-5-5");
+    assert!(
+        !body.contains(&token) && !body.contains("hunter2"),
+        "{body}"
+    );
+    let write_up = std::fs::read_to_string(dir.join("report-llm.md")).unwrap();
+    assert!(
+        write_up.contains("Written by `claude-haiku-5-5` (anthropic)"),
+        "{write_up}"
+    );
+}
+
+#[test]
+fn report_llm_dry_run_prints_the_prompt_and_sends_nothing() {
+    let data = tempfile::tempdir().unwrap();
+    let token = format!("ghp_{}", "aB3dE6".repeat(6));
+    let dir = session_with_secrets(data.path(), &token);
+    // No key and nothing listening: a dry run needs neither.
+    bbx_llm(data.path())
+        .args(["report", "last", "--llm", "anthropic", "--dry-run"])
+        .env("BBX_ANTHROPIC_URL", closed_port())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("<!-- bbx prompt: system -->"))
+        .stdout(predicate::str::contains(
+            "GITHUB_TOKEN=[REDACTED:github-token]",
+        ))
+        .stdout(predicate::str::contains(token.as_str()).not())
+        .stdout(predicate::str::contains("hunter2").not())
+        .stderr(predicate::str::contains("--dry-run: nothing was sent"));
+    assert!(dir.join("report.md").exists());
+    assert!(!dir.join("report-llm.md").exists());
+}
+
+#[test]
+fn llm_options_without_llm_are_refused() {
+    bbx()
+        .args(["report", "x", "--dry-run"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--llm"));
 }

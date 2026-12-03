@@ -23,7 +23,7 @@ mod view;
 
 use std::io::{IsTerminal, Write};
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use clap::{CommandFactory, Parser};
 use time::UtcOffset;
 
@@ -126,27 +126,47 @@ fn main() -> Result<()> {
         Command::Report {
             id,
             llm,
+            model,
+            dry_run,
+            yes,
+            max_prompt_chars,
+            timeout,
             no_redact,
             redact_pii,
         } => {
-            if llm.is_some() {
-                bail!("`--llm` is not implemented yet; `bbx report {id}` writes the report without it");
-            }
             let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
             let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
             let session = store::resolve_session(&sessions, &id)?;
+            let scope = if redact_pii {
+                redact::Scope::SecretsAndPii
+            } else {
+                redact::Scope::Secrets
+            };
             // On unless the user explicitly opts out (privacy by default).
-            let redactor = (!no_redact).then(|| {
-                redact::Redactor::new(if redact_pii {
-                    redact::Scope::SecretsAndPii
-                } else {
-                    redact::Scope::Secrets
-                })
-            });
+            let redactor = (!no_redact).then(|| redact::Redactor::new(scope));
+            // report.md first, always: the write-up is extra and may fail.
             let (path, redaction) = report::write(&session, local, redactor)?;
             say!("{}", redaction.summary());
             say!("bbx: report written to {}", path.display());
-            Ok(())
+            let Some(llm) = llm else {
+                return Ok(());
+            };
+            if no_redact {
+                say!("bbx: --no-redact applies to report.md only; the LLM prompt is redacted");
+            }
+            let options = report::llm::Options {
+                backend: match llm {
+                    cli::LlmChoice::Ollama => report::llm::Backend::Ollama,
+                    cli::LlmChoice::Anthropic => report::llm::Backend::Anthropic,
+                },
+                model,
+                yes,
+                dry_run,
+                max_prompt_chars: usize::try_from(max_prompt_chars).unwrap_or(usize::MAX),
+                timeout: std::time::Duration::from_secs(timeout),
+                scope,
+            };
+            report::llm::run(&session, local, &options)
         }
     }
 }
