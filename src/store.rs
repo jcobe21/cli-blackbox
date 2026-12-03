@@ -1437,7 +1437,7 @@ mod prop_tests {
             let ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
             // `last` is the newest; an empty list is an error.
             match resolve_session(&sessions, "last") {
-                Ok(s) => prop_assert_eq!(Some(&s.id.as_str()), ids.last()),
+                Ok(s) => prop_assert_eq!(Some(s.id.as_str()), ids.last().copied()),
                 Err(_) => prop_assert!(ids.is_empty()),
             }
             // Every full id names itself, even when it starts other ids.
