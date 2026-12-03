@@ -1,0 +1,8 @@
+---
+source: src/parser.rs
+expression: zsh
+---
+{"schema_version":1,"seq":0,"ts":"2026-10-19T10:00:02.000000Z","type":"command_start","cmd":"printf abc","cwd":"/src","started_at":"2026-10-19T10:00:02.000000Z","output_offset":2}
+{"schema_version":1,"seq":1,"ts":"2026-10-19T10:00:04.000000Z","type":"command","start_seq":0,"cmd":"printf abc","cwd":"/src","started_at":"2026-10-19T10:00:02.000000Z","ended_at":"2026-10-19T10:00:04.000000Z","exit_code":0,"output":{"offset":2,"len":3}}
+{"schema_version":1,"seq":2,"ts":"2026-10-19T10:00:06.000000Z","type":"command_start","cmd":"true","cwd":"/src","started_at":"2026-10-19T10:00:06.000000Z","output_offset":61}
+{"schema_version":1,"seq":3,"ts":"2026-10-19T10:00:08.000000Z","type":"command","start_seq":2,"cmd":"true","cwd":"/src","started_at":"2026-10-19T10:00:06.000000Z","ended_at":"2026-10-19T10:00:08.000000Z","exit_code":0,"output":{"offset":61,"len":0}}

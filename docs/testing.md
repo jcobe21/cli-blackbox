@@ -20,7 +20,7 @@ cargo test -- --ignored                      # known bugs kept as failing tests
 ```
 
 A change is done only when `scripts/check.sh` passes. Snapshot files live in
-`src/snapshots/` and `src/report/snapshots/`; after an intended change, review the new `.snap.new` files
+`src/snapshots/`, `src/recorder/snapshots/` and `src/report/snapshots/`; after an intended change, review the new `.snap.new` files
 (or run with `INSTA_UPDATE=always` and review the diff) before committing.
 
 ## Strategy
@@ -30,7 +30,7 @@ A change is done only when `scripts/check.sh` passes. Snapshot files live in
 | Pure logic (marker scanner, command tracker, store, list rendering, report) | unit tests in `src/` | Fed byte by byte; event logs compared against **snapshots** with a fake clock, so they are exact. |
 | Command-line surface | `tests/cli.rs` | `assert_cmd`: help, version, refusals, `bbx list`, `report`, `report --llm` against a fake LLM server. |
 | LLM providers | `src/report/llm.rs`, `src/report/providers/` | Request and response shapes as pure functions; the HTTP path against a fake server on 127.0.0.1 (`std::net::TcpListener` in a thread). No test uses a network or a real API key. |
-| Real recording | `tests/record.rs` | Runs the real `bbx start` in a pseudo-terminal and "types" into it like a user. Each test has its own temporary `HOME` and data dir, so the developer's `~/.bashrc` and sessions are never used. |
+| Real recording | `tests/record.rs` | Runs the real `bbx start` in a pseudo-terminal and "types" into it like a user. Each test has its own temporary `HOME` and data dir, so the developer's `~/.bashrc`, `~/.zshrc` and sessions are never used. Tests that hold for both shells run once with bash and once with zsh (`for_each_shell`); a shell that isn't installed is skipped with a note. `VTE_VERSION` is removed so Fedora's `/etc/zshrc` doesn't add VTE's prompt hooks. |
 | Edge cases and feel | exploratory scripts, by hand | See below. Findings become automated tests. |
 
 Two rules that keep the end-to-end tests reliable:
@@ -42,9 +42,10 @@ Two rules that keep the end-to-end tests reliable:
 
 ## Count
 
-**2026-12-03: 300 tests** (237 unit, 36 CLI, 27 end-to-end), none ignored.
-The inventory below is the one from 2026-10-21; what the test pass of
-2026-11-27, the fixes of 2026-12-03 and M5 added is listed after it.
+**2026-12-03, zsh support: 316 tests** (248 unit, 36 CLI, 32 end-to-end, 19 of
+which run once per shell), none ignored. Before it: 300 (237 unit, 36 CLI, 27
+end-to-end). The inventory below is the one from 2026-10-21; what the test pass
+of 2026-11-27, the fixes of 2026-12-03, M5 and zsh added is listed after it.
 
 ## Inventory (104 tests, 2026-10-21)
 
@@ -314,6 +315,30 @@ Three sessions in GNOME Terminal, release musl binary.
 `bbx report` was then run on copies of all four sessions recorded so far (0.04 s
 for the 4.4 MB `dnf` session; the report keeps its one `Curl error (35)` line).
 
+### zsh support (2026-12-03)
+
+- **Unit:** shell chosen from `$SHELL` by file name (bash, zsh, refused others,
+  default bash); the private `ZDOTDIR` is 0700 with 0600 files, removed with what
+  zsh wrote there, never shared between recordings; `.zshenv` and `.zshrc`
+  headers (snapshots); answer-pipe path quoted for both shells; the zsh
+  `__bbx_escape` matches the Rust decoder on random bytes in a UTF-8 locale
+  (property test); PROMPT_SP found after a line end, after text, after nothing,
+  with plain, wide, multi-byte and empty marks, and not found in look-alikes; the
+  zsh tracker leaves it out of the output range (snapshot), the bash one doesn't.
+- **End-to-end, zsh only:** the user's `precmd` function and `precmd`/`preexec`/
+  `zshexit` hooks keep running with the real `$?`, bbx's hooks are first/last,
+  `PROMPT_SUBST`, multi-line prompt and `RPROMPT` still work, exact output ranges
+  with PROMPT_SP; a simulated instant-prompt framework (stdout redirected while
+  loading); `ZDOTDIR` exported, set unexported by `~/.zshenv`, or absent: the
+  right files loaded, `.zprofile` not, `ZDOTDIR` and `HISTFILE` as the user had
+  them, `compinit` writes to the user's folder, nothing left behind; `false ||
+  exit 4` ends with 4 and `echo exit` is a normal command; aliases recorded as
+  typed.
+- **By hand (scripted PTY):** zsh 5.9 with Fedora's `/etc/zshrc` and VTE's
+  hooks active, `compinit`, `PROMPT_SUBST`: `printf abc`, a pipeline, a failing
+  `ls`, `cd`, a `for` loop; `bbx show --output` exact, nothing left in the
+  runtime dir.
+
 ## Not tested yet
 
 - File tracking on a slow or stuck filesystem (the 1 s switch-off has no test).
@@ -324,3 +349,6 @@ for the 4.4 MB `dnf` session; the report keeps its one `Curl error (35)` line).
 - A disk filling up during a recording (the code warns at the end; no test).
 - Prompt frameworks that rewrite `PROMPT_COMMAND` (bash-preexec, starship).
 - Older bash versions (4.x) as found on long-term-support servers.
+- zsh by a person in a real terminal, and with real oh-my-zsh, powerlevel10k and
+  zsh-autosuggestions setups (simulated only); zsh older than 5.9; macOS's
+  system `zshrc` (the `HISTFILE` fix for it is not covered by a test).

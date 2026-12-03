@@ -2,7 +2,10 @@
 //! into it like a user would, and checks what ends up on disk.
 //!
 //! Each test gets its own HOME and data dir, so the developer's own
-//! `~/.bashrc` and sessions are never involved.
+//! `~/.bashrc`, `~/.zshrc` and sessions are never involved.
+//!
+//! Tests that hold for every supported shell run once per shell with
+//! [`for_each_shell`]; a shell that isn't installed is skipped with a note.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -18,7 +21,81 @@ use tempfile::TempDir;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
+/// The shells bbx records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shell {
+    Bash,
+    Zsh,
+}
+
+impl Shell {
+    fn name(self) -> &'static str {
+        match self {
+            Shell::Bash => "bash",
+            Shell::Zsh => "zsh",
+        }
+    }
+
+    /// Where it is installed, from `PATH`.
+    fn path(self) -> Option<PathBuf> {
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|dir| dir.join(self.name()))
+            .find(|p| p.is_file())
+    }
+
+    /// The user's rc file, in the test's home.
+    fn rc_file(self) -> &'static str {
+        match self {
+            Shell::Bash => ".bashrc",
+            Shell::Zsh => ".zshrc",
+        }
+    }
+
+    /// What every test's rc file starts with: the `$ ` prompt the helpers
+    /// wait for (bash takes it from `PS1` in the environment).
+    fn rc_prefix(self) -> &'static str {
+        match self {
+            Shell::Bash => "",
+            Shell::Zsh => "PROMPT='$ '\n",
+        }
+    }
+
+    /// `bash` or `zsh`, as given.
+    fn pick<'a>(self, bash: &'a str, zsh: &'a str) -> &'a str {
+        match self {
+            Shell::Bash => bash,
+            Shell::Zsh => zsh,
+        }
+    }
+}
+
+/// Runs `test` once for each supported shell that is installed. A missing
+/// shell is skipped with a note (CI installs both).
+fn for_each_shell(test: impl Fn(Shell)) {
+    for shell in [Shell::Bash, Shell::Zsh] {
+        if shell.path().is_some() {
+            test(shell);
+        } else {
+            eprintln!(
+                "note: {} is not installed; skipping its run of this test",
+                shell.name()
+            );
+        }
+    }
+}
+
+/// Runs `test` with zsh, or skips it with a note if zsh isn't installed.
+fn with_zsh(test: impl FnOnce()) {
+    if Shell::Zsh.path().is_some() {
+        test();
+    } else {
+        eprintln!("note: zsh is not installed; skipping this zsh test");
+    }
+}
+
 struct Recorded {
+    shell: Shell,
     tmp: TempDir,
     child: Box<dyn Child + Send + Sync>,
     input: Box<dyn Write + Send>,
@@ -28,43 +105,58 @@ struct Recorded {
 }
 
 impl Recorded {
-    /// Starts `bbx start <title>` with `bashrc` as the user's ~/.bashrc.
-    fn start(title: &str, bashrc: &str) -> Self {
-        Self::start_with_env(title, bashrc, &[])
+    /// Starts `bbx start <title>` in `shell`, with `rc` as the user's
+    /// ~/.bashrc or ~/.zshrc (after [`Shell::rc_prefix`]).
+    fn start(shell: Shell, title: &str, rc: &str) -> Self {
+        Self::start_with_env(shell, title, rc, &[])
     }
 
     /// Like [`Recorded::start`], with extra environment variables.
-    fn start_with_env(title: &str, bashrc: &str, env: &[(&str, &str)]) -> Self {
-        Self::launch(&["start", title], bashrc, env)
+    fn start_with_env(shell: Shell, title: &str, rc: &str, env: &[(&str, &str)]) -> Self {
+        Self::launch(shell, &["start", title], rc, env)
     }
 
     /// `bbx start --track-files <title>`.
-    fn start_tracking(title: &str) -> Self {
-        Self::launch(&["start", "--track-files", title], "", &[])
+    fn start_tracking(shell: Shell, title: &str) -> Self {
+        Self::launch(shell, &["start", "--track-files", title], "", &[])
     }
 
-    fn launch(args: &[&str], bashrc: &str, env: &[(&str, &str)]) -> Self {
-        Self::launch_in(tempfile::tempdir().unwrap(), args, bashrc, env)
+    fn launch(shell: Shell, args: &[&str], rc: &str, env: &[(&str, &str)]) -> Self {
+        Self::launch_in(shell, tempfile::tempdir().unwrap(), args, rc, env)
     }
 
     /// Like [`Recorded::launch`], in the home, data and runtime dirs of an
     /// earlier recording.
-    fn launch_in(tmp: TempDir, args: &[&str], bashrc: &str, env: &[(&str, &str)]) -> Self {
-        Self::launch_program(tmp, env!("CARGO_BIN_EXE_bbx"), args, bashrc, env)
+    fn launch_in(
+        shell: Shell,
+        tmp: TempDir,
+        args: &[&str],
+        rc: &str,
+        env: &[(&str, &str)],
+    ) -> Self {
+        Self::launch_program(shell, tmp, env!("CARGO_BIN_EXE_bbx"), args, rc, env)
     }
 
     /// Like [`Recorded::launch_in`], running `program` instead of bbx, e.g.
     /// a shell that starts bbx with a redirection.
     fn launch_program(
+        shell: Shell,
         tmp: TempDir,
         program: &str,
         args: &[&str],
-        bashrc: &str,
+        rc: &str,
         env: &[(&str, &str)],
     ) -> Self {
         let home = tmp.path().join("home");
         fs::create_dir_all(&home).unwrap();
-        fs::write(home.join(".bashrc"), bashrc).unwrap();
+        fs::write(
+            home.join(shell.rc_file()),
+            format!("{}{rc}", shell.rc_prefix()),
+        )
+        .unwrap();
+        let shell_path = shell
+            .path()
+            .unwrap_or_else(|| PathBuf::from(format!("/bin/{}", shell.name())));
 
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -79,7 +171,11 @@ impl Recorded {
         cmd.env("HOME", &home);
         cmd.env("BBX_DATA_DIR", tmp.path().join("data"));
         cmd.env("XDG_RUNTIME_DIR", tmp.path());
-        cmd.env("SHELL", "/bin/bash");
+        cmd.env("SHELL", &shell_path);
+        cmd.env_remove("ZDOTDIR");
+        // Fedora's /etc/zshrc and /etc/bashrc add VTE's prompt hooks when
+        // this is set; the tests must not depend on the terminal they run in.
+        cmd.env_remove("VTE_VERSION");
         cmd.env("HISTFILE", tmp.path().join("history"));
         cmd.env("PS1", "$ ");
         cmd.env_remove("BBX_SESSION_ID");
@@ -107,6 +203,7 @@ impl Recorded {
             done.store(true, Ordering::SeqCst);
         });
         Self {
+            shell,
             tmp,
             child,
             input,
@@ -183,7 +280,8 @@ impl Recorded {
             thread::sleep(Duration::from_millis(20));
         }
         panic!(
-            "timed out waiting for {what}\nevents: {:#?}\nscreen: {}",
+            "{}: timed out waiting for {what}\nevents: {:#?}\nscreen: {}",
+            self.shell.name(),
             self.events(),
             String::from_utf8_lossy(&self.screen.lock().unwrap())
         );
@@ -200,7 +298,11 @@ impl Recorded {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        panic!("fewer than {n} prompts\nscreen: {}", self.screen());
+        panic!(
+            "{}: fewer than {n} prompts\nscreen: {}",
+            self.shell.name(),
+            self.screen()
+        );
     }
 
     fn wait_for_command(&self, cmd: &str) -> Value {
@@ -222,7 +324,8 @@ impl Recorded {
             thread::sleep(Duration::from_millis(20));
         }
         panic!(
-            "bbx did not exit\nscreen: {}",
+            "{}: bbx did not exit\nscreen: {}",
+            self.shell.name(),
             String::from_utf8_lossy(&self.screen.lock().unwrap())
         );
     }
@@ -241,7 +344,12 @@ impl Recorded {
 
 #[test]
 fn records_commands_exit_codes_and_output() {
-    let mut s = Recorded::start("e2e basics", "HISTCONTROL=ignorespace\n");
+    for_each_shell(records_commands_exit_codes_and_output_in);
+}
+
+fn records_commands_exit_codes_and_output_in(shell: Shell) {
+    let rc = shell.pick("HISTCONTROL=ignorespace\n", "setopt HIST_IGNORE_SPACE\n");
+    let mut s = Recorded::start(shell, "e2e basics", rc);
 
     s.type_line("echo hello");
     let echo = s.wait_for_command("echo hello");
@@ -258,7 +366,8 @@ fn records_commands_exit_codes_and_output() {
     s.type_line("pwd");
     assert_eq!(s.wait_for_command("pwd")["cwd"], "/tmp");
 
-    // Not saved to history (ignorespace): still recorded, via $BASH_COMMAND.
+    // Not saved to history (ignorespace): still recorded, via $BASH_COMMAND
+    // in bash, preexec's $1 in zsh.
     s.type_line(" echo hidden");
     s.wait_for_command("echo hidden");
 
@@ -287,7 +396,7 @@ fn records_commands_exit_codes_and_output() {
     assert_eq!(
         exit.unwrap()["exit_code"],
         3,
-        "exit is recorded via the EXIT trap"
+        "exit is recorded via the EXIT trap / zshexit hook"
     );
     for (i, e) in events.iter().enumerate() {
         assert_eq!(e["seq"], i, "seq has no gaps");
@@ -310,13 +419,21 @@ fn records_commands_exit_codes_and_output() {
     let meta: Value =
         serde_json::from_str(&fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
     assert_eq!(meta["title"], "e2e basics");
+    assert_eq!(meta["shell"], shell.path().unwrap().to_str().unwrap());
     assert!(meta["ended_at"].is_string());
     assert!(s.screen().contains("session saved to"));
+    assert!(!s.screen().contains("__bbx"), "{}", s.screen());
 }
 
 #[test]
 fn ctrl_c_interrupts_the_command_not_the_recording() {
-    let mut s = Recorded::start("e2e ctrl-c", "");
+    for_each_shell(|shell| {
+        ctrl_c_interrupts_the_command_not_the_recording_in(shell);
+    });
+}
+
+fn ctrl_c_interrupts_the_command_not_the_recording_in(shell: Shell) {
+    let mut s = Recorded::start(shell, "e2e ctrl-c", "");
     s.type_line("sleep 30");
     s.wait_for_event("sleep to start", |e| {
         e["type"] == "command_start" && e["cmd"] == "sleep 30"
@@ -340,7 +457,7 @@ PROMPT_COMMAND='echo "prompt-ran status=$?" >> ~/log;'
 trap 'echo debug-ran >> ~/debug' DEBUG
 trap 'echo exit-ran >> ~/log' EXIT
 "#;
-    let mut s = Recorded::start("e2e user hooks", bashrc);
+    let mut s = Recorded::start(Shell::Bash, "e2e user hooks", bashrc);
     s.type_line("false");
     s.wait_for_command("false");
     s.type_line("exit");
@@ -360,7 +477,7 @@ trap 'echo exit-ran >> ~/log' EXIT
 #[test]
 fn works_with_an_array_prompt_command() {
     let bashrc = "PROMPT_COMMAND=('echo one >> ~/log' 'echo two >> ~/log')\n";
-    let mut s = Recorded::start("e2e array", bashrc);
+    let mut s = Recorded::start(Shell::Bash, "e2e array", bashrc);
     s.type_line("echo hi");
     assert_eq!(s.wait_for_command("echo hi")["exit_code"], 0);
     s.type_line("exit");
@@ -371,7 +488,11 @@ fn works_with_an_array_prompt_command() {
 
 #[test]
 fn list_shows_recorded_session() {
-    let mut s = Recorded::start("Listed session", "");
+    for_each_shell(list_shows_recorded_session_in);
+}
+
+fn list_shows_recorded_session_in(shell: Shell) {
+    let mut s = Recorded::start(shell, "Listed session", "");
     s.type_line("echo a");
     s.wait_for_command("echo a");
     s.type_line("exit");
@@ -396,7 +517,11 @@ fn list_shows_recorded_session() {
 
 #[test]
 fn report_turns_a_recording_into_readable_markdown() {
-    let mut s = Recorded::start("Report me", "");
+    for_each_shell(report_turns_a_recording_into_readable_markdown_in);
+}
+
+fn report_turns_a_recording_into_readable_markdown_in(shell: Shell) {
+    let mut s = Recorded::start(shell, "Report me", "");
     let coloured = r"printf '\033[31mred text\033[0m\n'";
     s.type_line(coloured);
     s.wait_for_command(coloured);
@@ -427,7 +552,11 @@ fn report_turns_a_recording_into_readable_markdown() {
 
 #[test]
 fn being_killed_ends_the_session_cleanly() {
-    let mut s = Recorded::start("e2e sigterm", "");
+    for_each_shell(being_killed_ends_the_session_cleanly_in);
+}
+
+fn being_killed_ends_the_session_cleanly_in(shell: Shell) {
+    let mut s = Recorded::start(shell, "e2e sigterm", "");
     s.type_line("sleep 60");
     s.wait_for_event("sleep to start", |e| {
         e["type"] == "command_start" && e["cmd"] == "sleep 60"
@@ -458,7 +587,11 @@ fn being_killed_ends_the_session_cleanly() {
 /// left "never finished" (the shell's EXIT trap runs at the prompt, QA-01).
 #[test]
 fn being_killed_at_the_prompt_leaves_no_phantom_command() {
-    let mut s = Recorded::start("e2e sigterm idle", "");
+    for_each_shell(being_killed_at_the_prompt_leaves_no_phantom_command_in);
+}
+
+fn being_killed_at_the_prompt_leaves_no_phantom_command_in(shell: Shell) {
+    let mut s = Recorded::start(shell, "e2e sigterm idle", "");
     s.type_line("echo a");
     s.wait_for_command("echo a");
     s.wait_for_prompts(2);
@@ -477,9 +610,14 @@ fn being_killed_at_the_prompt_leaves_no_phantom_command() {
 
 /// QA-01: Ctrl-D at the prompt ends the session like `exit`, without a
 /// "never finished" copy of the previous command in the log or the report.
+/// zsh runs no preexec on end of input, so its hooks see nothing to start.
 #[test]
 fn ctrl_d_ends_the_session_without_a_phantom_command() {
-    let mut s = Recorded::start("e2e ctrl-d", "");
+    for_each_shell(ctrl_d_ends_the_session_without_a_phantom_command_in);
+}
+
+fn ctrl_d_ends_the_session_without_a_phantom_command_in(shell: Shell) {
+    let mut s = Recorded::start(shell, "e2e ctrl-d", "");
     s.type_line("echo ok");
     s.wait_for_command("echo ok");
     s.wait_for_prompts(2);
@@ -504,15 +642,19 @@ fn ctrl_d_ends_the_session_without_a_phantom_command() {
 /// no command at all (it used to log the rcfile's last line).
 #[test]
 fn ctrl_d_at_the_first_prompt_records_nothing() {
+    for_each_shell(ctrl_d_at_the_first_prompt_records_nothing_in);
+}
+
+fn ctrl_d_at_the_first_prompt_records_nothing_in(shell: Shell) {
     for ctrl_c_first in [false, true] {
-        let mut s = Recorded::start("e2e ctrl-d first", "");
+        let mut s = Recorded::start(shell, "e2e ctrl-d first", "");
         s.wait_for_prompts(1);
         if ctrl_c_first {
             s.type_keys("\x03");
             s.wait_for_prompts(2);
         }
         s.type_keys("\x04");
-        // As in plain bash, Ctrl-D passes on the last status: 130 after Ctrl-C.
+        // As in the plain shell, Ctrl-D passes on the last status: 130 after Ctrl-C.
         assert_eq!(s.wait_for_exit(), if ctrl_c_first { 130 } else { 0 });
         let events = s.events();
         assert!(command_starts(&events).is_empty(), "{events:#?}");
@@ -525,7 +667,7 @@ fn ctrl_d_at_the_first_prompt_records_nothing() {
 /// with `shopt -u promptvars` (PS0 printed as is) our part must not show.
 #[test]
 fn the_users_ps0_still_works_and_ours_never_shows() {
-    let mut s = Recorded::start("e2e ps0", "set -u\nPS0='[$((6*7))]'\n");
+    let mut s = Recorded::start(Shell::Bash, "e2e ps0", "set -u\nPS0='[$((6*7))]'\n");
     s.type_line("echo one");
     s.wait_for_command("echo one");
     assert!(s.screen().contains("[42]"), "{}", s.screen());
@@ -582,7 +724,11 @@ fn commands(events: &[Value]) -> Vec<(String, Value)> {
 
 #[test]
 fn empty_lines_and_cancelled_lines_are_not_commands() {
-    let mut s = Recorded::start("e2e no-ops", "");
+    for_each_shell(empty_lines_and_cancelled_lines_are_not_commands_in);
+}
+
+fn empty_lines_and_cancelled_lines_are_not_commands_in(shell: Shell) {
+    let mut s = Recorded::start(shell, "e2e no-ops", "");
     s.wait_for_prompts(1);
     s.type_line("");
     s.type_line("");
@@ -602,8 +748,13 @@ fn empty_lines_and_cancelled_lines_are_not_commands() {
 
 #[test]
 fn lines_without_simple_commands_are_still_recorded() {
-    // bash runs no DEBUG trap for these; they are picked up at the next prompt.
-    let mut s = Recorded::start("e2e defs", "");
+    for_each_shell(lines_without_simple_commands_are_still_recorded_in);
+}
+
+fn lines_without_simple_commands_are_still_recorded_in(shell: Shell) {
+    // bash runs no DEBUG trap for these; they are picked up at the next
+    // prompt. zsh runs preexec for them like for any line.
+    let mut s = Recorded::start(shell, "e2e defs", "");
     s.type_line("f() { echo in-f; return 7; }");
     s.wait_for_command("f() { echo in-f; return 7; }");
     s.type_line("f");
@@ -616,7 +767,11 @@ fn lines_without_simple_commands_are_still_recorded() {
 
 #[test]
 fn multi_line_commands_and_unicode_are_kept_verbatim() {
-    let mut s = Recorded::start("e2e multiline", "");
+    for_each_shell(multi_line_commands_and_unicode_are_kept_verbatim_in);
+}
+
+fn multi_line_commands_and_unicode_are_kept_verbatim_in(shell: Shell) {
+    let mut s = Recorded::start(shell, "e2e multiline", "");
     s.type_line("cat <<EOF\rñandú 🚀\rEOF");
     let heredoc = s.wait_for_command("cat <<EOF\nñandú 🚀\nEOF");
     assert!(s.output_of(&heredoc).contains("ñandú 🚀"));
@@ -626,7 +781,11 @@ fn multi_line_commands_and_unicode_are_kept_verbatim() {
 
 #[test]
 fn background_jobs_do_not_keep_the_session_open() {
-    let mut s = Recorded::start("e2e background", "");
+    for_each_shell(background_jobs_do_not_keep_the_session_open_in);
+}
+
+fn background_jobs_do_not_keep_the_session_open_in(shell: Shell) {
+    let mut s = Recorded::start(shell, "e2e background", "");
     // The job keeps the PTY open after the shell exits.
     s.type_line("sleep 30 & disown");
     s.wait_for_command("sleep 30 & disown");
@@ -642,8 +801,13 @@ fn background_jobs_do_not_keep_the_session_open() {
 /// with the shell's status, not 101 from a panic (QA-04).
 #[test]
 fn an_unwritable_stderr_does_not_stop_the_recording() {
+    for_each_shell(an_unwritable_stderr_does_not_stop_the_recording_in);
+}
+
+fn an_unwritable_stderr_does_not_stop_the_recording_in(shell: Shell) {
     let bbx = env!("CARGO_BIN_EXE_bbx");
     let mut s = Recorded::launch_program(
+        shell,
         tempfile::tempdir().unwrap(),
         "/bin/bash",
         &["-c", r#"exec "$0" start full 2>/dev/full"#, bbx],
@@ -661,7 +825,11 @@ fn an_unwritable_stderr_does_not_stop_the_recording() {
 
 #[test]
 fn a_hard_kill_leaves_a_readable_session() {
-    let mut s = Recorded::start("e2e kill -9", "");
+    for_each_shell(a_hard_kill_leaves_a_readable_session_in);
+}
+
+fn a_hard_kill_leaves_a_readable_session_in(shell: Shell) {
+    let mut s = Recorded::start(shell, "e2e kill -9", "");
     s.type_line("echo before");
     s.wait_for_command("echo before");
     let pid = s.child.process_id().unwrap().to_string();
@@ -689,20 +857,32 @@ fn a_hard_kill_leaves_a_readable_session() {
 }
 
 #[test]
-fn shells_other_than_bash_are_refused_without_leaving_a_session() {
-    let mut s = Recorded::start_with_env("e2e zsh", "", &[("SHELL", "/bin/zsh")]);
+fn unsupported_shells_are_refused_without_leaving_a_session() {
+    let mut s =
+        Recorded::start_with_env(Shell::Bash, "e2e fish", "", &[("SHELL", "/usr/bin/fish")]);
     assert_eq!(s.wait_for_exit(), 1);
-    assert!(
-        s.screen().contains("only bash is supported"),
-        "{}",
-        s.screen()
-    );
+    let screen = s.screen();
+    assert!(screen.contains("bbx can record bash and zsh"), "{screen}");
+    assert!(screen.contains("$SHELL is /usr/bin/fish"), "{screen}");
+    assert!(screen.contains("SHELL=$(command -v zsh)"), "{screen}");
     assert!(s.session_dir().is_none());
+    // Nothing left in the runtime dir either.
+    let left: Vec<_> = fs::read_dir(s.tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n.to_string_lossy().starts_with("bbx-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 #[test]
 fn nested_recording_is_refused_before_creating_anything() {
-    let mut s = Recorded::start_with_env("e2e nested", "", &[("BBX_SESSION_ID", "outer")]);
+    let mut s = Recorded::start_with_env(
+        Shell::Bash,
+        "e2e nested",
+        "",
+        &[("BBX_SESSION_ID", "outer")],
+    );
     assert_eq!(s.wait_for_exit(), 1);
     assert!(s.screen().contains("already recording session outer"));
     assert!(s.session_dir().is_none());
@@ -716,11 +896,15 @@ fn run(s: &mut Recorded, cmd: &str) -> Value {
 
 #[test]
 fn track_files_records_changes_and_diffs_that_replay() {
-    let mut s = Recorded::start_tracking("e2e files");
+    for_each_shell(track_files_records_changes_and_diffs_that_replay_in);
+}
+
+fn track_files_records_changes_and_diffs_that_replay_in(shell: Shell) {
+    let mut s = Recorded::start_tracking(shell, "e2e files");
     let home = fs::canonicalize(s.tmp.path().join("home")).unwrap();
     let notes = home.join("notes.txt").display().to_string();
 
-    // Instant changes by bash itself: the hook waits for bbx's snapshot.
+    // Instant changes by the shell itself: the hook waits for bbx's snapshot.
     let created = run(&mut s, "printf 'one\\n' > notes.txt");
     let appended = run(&mut s, "echo two >> notes.txt");
     let edited = run(&mut s, "sed -i s/one/ONE/ notes.txt");
@@ -830,7 +1014,11 @@ fn ack_pipes(runtime_dir: &std::path::Path) -> usize {
 
 #[test]
 fn without_track_files_no_file_is_looked_at() {
-    let mut s = Recorded::start("e2e no tracking", "");
+    for_each_shell(without_track_files_no_file_is_looked_at_in);
+}
+
+fn without_track_files_no_file_is_looked_at_in(shell: Shell) {
+    let mut s = Recorded::start(shell, "e2e no tracking", "");
     let cmd = run(&mut s, "echo x > a.txt");
     // No answer pipe next to the rcfile: the hooks don't wait for anything.
     assert_eq!(ack_pipes(s.tmp.path()), 0);
@@ -846,7 +1034,11 @@ fn without_track_files_no_file_is_looked_at() {
 
 #[test]
 fn track_files_cleans_up_its_pipe() {
-    let mut s = Recorded::start_tracking("e2e pipe");
+    for_each_shell(track_files_cleans_up_its_pipe_in);
+}
+
+fn track_files_cleans_up_its_pipe_in(shell: Shell) {
+    let mut s = Recorded::start_tracking(shell, "e2e pipe");
     run(&mut s, "true");
     assert_eq!(ack_pipes(s.tmp.path()), 1);
     s.type_line("exit");
@@ -880,7 +1072,11 @@ fn of_type<'a>(events: &'a [Value], kind: &str) -> Vec<&'a Value> {
 
 #[test]
 fn notes_and_attachments_are_logged_in_order_with_the_commands() {
-    let mut s = Recorded::start("e2e annotate", &bbx_on_path());
+    for_each_shell(notes_and_attachments_are_logged_in_order_with_the_commands_in);
+}
+
+fn notes_and_attachments_are_logged_in_order_with_the_commands_in(shell: Shell) {
+    let mut s = Recorded::start(shell, "e2e annotate", &bbx_on_path());
     let home = fs::canonicalize(s.tmp.path().join("home")).unwrap();
     fs::write(home.join("scope.png"), b"\x89PNG\r\n\0first").unwrap();
     fs::create_dir(home.join(".ssh")).unwrap();
@@ -970,7 +1166,7 @@ fn notes_and_attachments_are_logged_in_order_with_the_commands() {
 
 #[test]
 fn notes_can_be_added_after_the_session_ends() {
-    let mut s = Recorded::start("e2e afterwards", "");
+    let mut s = Recorded::start(Shell::Bash, "e2e afterwards", "");
     run(&mut s, "echo work");
     let id = s.session_id();
 
@@ -1032,7 +1228,7 @@ fn notes_can_be_added_after_the_session_ends() {
 
 #[test]
 fn the_socket_is_removed_when_the_recorder_is_stopped() {
-    let mut s = Recorded::start("e2e socket sigterm", "");
+    let mut s = Recorded::start(Shell::Bash, "e2e socket sigterm", "");
     s.type_line("sleep 60");
     s.wait_for_event("sleep to start", |e| {
         e["type"] == "command_start" && e["cmd"] == "sleep 60"
@@ -1051,7 +1247,7 @@ fn the_socket_is_removed_when_the_recorder_is_stopped() {
 
 #[test]
 fn a_socket_left_by_kill_9_does_not_break_the_next_session() {
-    let mut s = Recorded::start("e2e stale one", "");
+    let mut s = Recorded::start(Shell::Bash, "e2e stale one", "");
     run(&mut s, "echo first");
     let killed_id = s.session_id();
     let pid = s.child.process_id().unwrap().to_string();
@@ -1081,7 +1277,13 @@ fn a_socket_left_by_kill_9_does_not_break_the_next_session() {
     assert!(aged.success());
 
     let tmp = s.into_tmp();
-    let mut s = Recorded::launch_in(tmp, &["start", "e2e stale two"], &bbx_on_path(), &[]);
+    let mut s = Recorded::launch_in(
+        Shell::Bash,
+        tmp,
+        &["start", "e2e stale two"],
+        &bbx_on_path(),
+        &[],
+    );
     let note = run(&mut s, "bbx note second session works");
     assert_eq!(note["exit_code"], 0, "{}", s.screen());
     assert!(!stale[0].exists(), "stale socket not tidied up");
@@ -1105,7 +1307,13 @@ fn without_its_socket_a_session_still_records_and_refuses_outside_writes() {
     // Others can enter it, so the recorder won't put its socket there.
     fs::create_dir(tmp.path().join("bbx")).unwrap();
     fs::set_permissions(tmp.path().join("bbx"), fs::Permissions::from_mode(0o755)).unwrap();
-    let mut s = Recorded::launch_in(tmp, &["start", "e2e no socket"], &bbx_on_path(), &[]);
+    let mut s = Recorded::launch_in(
+        Shell::Bash,
+        tmp,
+        &["start", "e2e no socket"],
+        &bbx_on_path(),
+        &[],
+    );
     let note = run(&mut s, "bbx note hello");
     assert_eq!(note["exit_code"], 1);
     let said = s.output_of(&note);
@@ -1126,4 +1334,294 @@ fn without_its_socket_a_session_still_records_and_refuses_outside_writes() {
         .assert()
         .success();
     assert_eq!(of_type(&s.events(), "note").len(), 1);
+}
+
+// ---------------------------------------------------------------------------
+// zsh only (ADR 008)
+// ---------------------------------------------------------------------------
+
+/// The user's own hooks (`precmd` function, `precmd_functions`,
+/// `preexec_functions`, `zshexit_functions`) keep running and see the real
+/// `$?`; `PROMPT_SUBST`, a multi-line prompt with `%` escapes and `RPROMPT`
+/// still work, and nothing of bbx shows on screen.
+#[test]
+fn zsh_keeps_the_users_hooks_and_prompt() {
+    with_zsh(|| {
+        let zshrc = r#"
+setopt PROMPT_SUBST PROMPT_SP
+greeting=hi
+PROMPT=$'[%~ ${greeting}]\n$ '
+RPROMPT='<rp:%?>'
+precmd() { print -r -- "precmd-fn status=$?" >> ~/log }
+my_precmd() { print -r -- "precmd-hook status=$?" >> ~/log }
+my_preexec() { print -r -- "preexec: $1" >> ~/log }
+my_exit() { print -r -- "zshexit-ran" >> ~/log }
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd my_precmd
+add-zsh-hook preexec my_preexec
+add-zsh-hook zshexit my_exit
+"#;
+        let mut s = Recorded::start(Shell::Zsh, "e2e zsh user hooks", zshrc);
+        s.type_line("false");
+        assert_eq!(s.wait_for_command("false")["exit_code"], 1);
+        s.type_line("greeting=changed");
+        s.wait_for_command("greeting=changed");
+        // PROMPT_SP marks output without a final newline. The mark and its
+        // padding come before bbx's end marker but are the prompt's, so
+        // they are not in the command's output; nor after a line end.
+        let partial = run(&mut s, "printf no-newline");
+        assert_eq!(s.output_of(&partial), "no-newline");
+        let full = run(&mut s, "echo line");
+        assert_eq!(s.output_of(&full), "line\r\n");
+        let silent = run(&mut s, "true");
+        assert_eq!(s.output_of(&silent), "");
+        let order = run(&mut s, "print -r -- $precmd_functions / $preexec_functions");
+        s.type_line("exit");
+        assert_eq!(s.wait_for_exit(), 0);
+
+        // bbx's precmd comes first (marks the end before the user's prompt
+        // code prints), its preexec last (closest to the command).
+        assert_eq!(
+            s.output_of(&order).trim(),
+            "__bbx_precmd my_precmd / my_preexec __bbx_preexec"
+        );
+        let log = fs::read_to_string(s.tmp.path().join("home/log")).unwrap();
+        assert!(log.contains("precmd-fn status=1\n"), "{log}");
+        assert!(log.contains("precmd-hook status=1\n"), "{log}");
+        assert!(log.contains("preexec: false\n"), "{log}");
+        assert!(log.ends_with("zshexit-ran\n"), "{log}");
+
+        let screen = s.screen();
+        assert!(screen.contains("[~ hi]"), "{screen}");
+        assert!(screen.contains("[~ changed]"), "{screen}");
+        assert!(screen.contains("<rp:1>"), "{screen}");
+        assert!(!screen.contains("]6973;"), "{screen}");
+        // Only in what `print` showed: no error from a bbx hook.
+        assert_eq!(screen.matches("__bbx").count(), 2, "{screen}");
+        assert!(
+            !s.events().iter().any(|e| e["type"] == "marker_error"),
+            "{:#?}",
+            s.events()
+        );
+    });
+}
+
+/// Prompt frameworks like powerlevel10k's "instant prompt" print a prompt
+/// as soon as `.zshrc` starts, send the rest of its output to a file while
+/// they load, and give the terminal back in their first precmd. bbx's
+/// markers go to /dev/tty, so they are unaffected.
+#[test]
+fn zsh_works_with_an_instant_prompt_framework() {
+    with_zsh(|| {
+        let zshrc = r#"
+print -rn -- 'instant-prompt> '
+exec {saved_out}>&1 {saved_err}>&2 >~/init.log 2>&1
+print 'loading plugins...'
+autoload -Uz add-zsh-hook
+_fw_finalize() {
+  exec >&$saved_out 2>&$saved_err {saved_out}>&- {saved_err}>&-
+  add-zsh-hook -d precmd _fw_finalize
+}
+_fw_precmd() { psvar[1]=$? }
+_fw_preexec() { print -n '\e]0;running\a' }
+add-zsh-hook precmd _fw_finalize
+add-zsh-hook precmd _fw_precmd
+add-zsh-hook preexec _fw_preexec
+PROMPT='%(1V.[%1v].)$ '
+"#;
+        let mut s = Recorded::start(Shell::Zsh, "e2e zsh instant prompt", zshrc);
+        let visible = run(&mut s, "echo visible");
+        assert!(s.output_of(&visible).contains("visible"));
+        s.type_line("ls /does-not-exist");
+        assert_eq!(s.wait_for_command("ls /does-not-exist")["exit_code"], 2);
+        s.type_line("exit");
+        assert_eq!(s.wait_for_exit(), 2);
+
+        let screen = s.screen();
+        assert!(screen.contains("instant-prompt> "), "{screen}");
+        assert!(screen.contains("[2]$ "), "{screen}");
+        assert!(!screen.contains("loading plugins"), "{screen}");
+        assert!(!screen.contains("]6973;"), "{screen}");
+        let init_log = fs::read_to_string(s.tmp.path().join("home/init.log")).unwrap();
+        assert_eq!(init_log, "loading plugins...\n");
+        assert_eq!(
+            commands(&s.events()),
+            [
+                ("echo visible".into(), 0.into()),
+                ("ls /does-not-exist".into(), 2.into()),
+                ("exit".into(), 2.into()),
+            ]
+        );
+    });
+}
+
+/// Starts zsh in a fresh home with `files` (path relative to the home,
+/// content; `$HOME` in `env` values is replaced), runs `lines` and exits.
+fn zsh_session(files: &[(&str, &str)], env: &[(&str, &str)], lines: &[&str]) -> Recorded {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    // The harness writes ~/.zshrc itself (after the `$ ` prompt line).
+    let mut zshrc = "";
+    for &(path, content) in files {
+        if path == ".zshrc" {
+            zshrc = content;
+            continue;
+        }
+        let path = home.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    let home = home.to_str().unwrap().to_string();
+    let env: Vec<(&str, String)> = env
+        .iter()
+        .map(|(k, v)| (*k, v.replace("$HOME", &home)))
+        .collect();
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let mut s = Recorded::launch_in(Shell::Zsh, tmp, &["start", "e2e zdotdir"], zshrc, &env);
+    for line in lines {
+        run(&mut s, line);
+    }
+    s.type_line("exit");
+    assert_eq!(s.wait_for_exit(), 0, "{}", s.screen());
+    s
+}
+
+/// What `cmd` printed in the session `s`.
+fn printed(s: &Recorded, cmd: &str) -> String {
+    let event = s
+        .events()
+        .into_iter()
+        .find(|e| e["type"] == "command" && e["cmd"] == cmd)
+        .unwrap_or_else(|| panic!("no {cmd:?} in {:#?}", s.events()));
+    s.output_of(&event).trim().to_string()
+}
+
+/// bbx's temporary ZDOTDIR loads the user's .zshenv and .zshrc from where
+/// zsh would (their ZDOTDIR, or one their .zshenv sets), not .zprofile
+/// (not a login shell, like bash), then gives ZDOTDIR back as it was, so
+/// compinit and plugins use the user's folder. The folder is removed after.
+#[test]
+fn zsh_loads_the_users_files_and_gives_zdotdir_back() {
+    with_zsh(|| {
+        let env_file = "print env-ran >> ~/log\n";
+        let rc = "PROMPT='$ '\nprint rc-ran >> ~/log\nautoload -Uz compinit && compinit -u\n";
+        let profile = "print profile-ran >> ~/log\n";
+        let show = [
+            "print -r -- ${ZDOTDIR-unset}",
+            "print -r -- ${(t)ZDOTDIR}",
+            "print -r -- ${HISTFILE-none}",
+        ];
+
+        // 1. ZDOTDIR exported in the environment.
+        let s = zsh_session(
+            &[
+                ("zdot/.zshenv", env_file),
+                ("zdot/.zshrc", rc),
+                ("zdot/.zprofile", profile),
+                (".zshrc", "print wrong-rc >> ~/log\n"),
+            ],
+            &[("ZDOTDIR", "$HOME/zdot")],
+            &show,
+        );
+        let home = s.tmp.path().join("home");
+        let zdot = home.join("zdot");
+        assert_eq!(printed(&s, show[0]), zdot.to_str().unwrap());
+        assert_eq!(printed(&s, show[1]), "scalar-export");
+        // The HISTFILE the user had, not one in bbx's folder.
+        let histfile = s.tmp.path().join("history");
+        assert_eq!(printed(&s, show[2]), histfile.to_str().unwrap());
+        assert_eq!(
+            fs::read_to_string(home.join("log")).unwrap(),
+            "env-ran\nrc-ran\n"
+        );
+        assert!(
+            zdot.join(".zcompdump").exists(),
+            "compinit used the user's folder"
+        );
+        assert_no_zdotdir_left(&s);
+
+        // 2. No ZDOTDIR; ~/.zshenv sets one without exporting it.
+        let s = zsh_session(
+            &[
+                (".zshenv", "ZDOTDIR=~/.config/zsh\nprint env-ran >> ~/log\n"),
+                (".config/zsh/.zshrc", rc),
+            ],
+            &[],
+            &show[..2],
+        );
+        let home = s.tmp.path().join("home");
+        let config = home.join(".config/zsh");
+        assert_eq!(printed(&s, show[0]), config.to_str().unwrap());
+        assert_eq!(printed(&s, show[1]), "scalar");
+        assert_eq!(
+            fs::read_to_string(home.join("log")).unwrap(),
+            "env-ran\nrc-ran\n"
+        );
+        assert!(config.join(".zcompdump").exists());
+        assert_no_zdotdir_left(&s);
+
+        // 3. No ZDOTDIR anywhere: files from $HOME, ZDOTDIR stays unset,
+        // also for programs started in the session.
+        let in_env = "env | grep -c '^ZDOTDIR=' || true";
+        let s = zsh_session(
+            &[
+                (".zshenv", env_file),
+                (".zshrc", rc),
+                (".zprofile", profile),
+            ],
+            &[],
+            &[show[0], in_env],
+        );
+        let home = s.tmp.path().join("home");
+        assert_eq!(printed(&s, show[0]), "unset");
+        assert_eq!(printed(&s, in_env), "0");
+        assert_eq!(
+            fs::read_to_string(home.join("log")).unwrap(),
+            "env-ran\nrc-ran\n"
+        );
+        assert!(home.join(".zcompdump").exists());
+        assert_no_zdotdir_left(&s);
+    });
+}
+
+/// bbx's ZDOTDIR folders (`bbx-*.zsh`) left in the runtime dir.
+fn assert_no_zdotdir_left(s: &Recorded) {
+    let left: Vec<_> = fs::read_dir(s.tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .filter(|n| n.to_string_lossy().ends_with(".zsh"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// In zsh, `exit` anywhere in a line (`false || exit 4`) ends that command
+/// with the shell's status; a line that only mentions the word is a normal
+/// command.
+#[test]
+fn zsh_records_exit_inside_a_line() {
+    with_zsh(|| {
+        let mut s = Recorded::start(Shell::Zsh, "e2e zsh exit", "");
+        run(&mut s, "echo exit");
+        s.type_line("false || exit 4");
+        assert_eq!(s.wait_for_exit(), 4);
+        assert_eq!(
+            commands(&s.events()),
+            [
+                ("echo exit".into(), 0.into()),
+                ("false || exit 4".into(), 4.into())
+            ]
+        );
+    });
+}
+
+/// Aliases are recorded as typed (preexec's `$1`), not expanded, as in bash.
+#[test]
+fn zsh_records_aliases_as_typed() {
+    with_zsh(|| {
+        let mut s = Recorded::start(Shell::Zsh, "e2e zsh alias", "alias greet='echo hello'\n");
+        let greet = run(&mut s, "greet");
+        assert!(s.output_of(&greet).contains("hello"));
+        s.type_line("exit");
+        s.wait_for_exit();
+    });
 }

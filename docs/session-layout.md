@@ -90,9 +90,11 @@ Readers ignore unknown fields. Planned additive field: git info of `cwd`.
 
 ## Temporary files outside the session
 
-While recording, bbx keeps `bbx-<nonce>.bashrc` (the shell integration) and, with
-`--track-files`, the pipe `bbx-<nonce>.ack` in `$XDG_RUNTIME_DIR` (else the temp
-dir), both private to the user (mode 0600) and removed when the session ends.
+While recording, bbx keeps the shell integration, `bbx-<nonce>.bashrc` for bash
+or the folder `bbx-<nonce>.zsh` (mode 0700, used as `ZDOTDIR`, with a `.zshenv`
+and a `.zshrc`; ADR 008) for zsh, and, with `--track-files`, the pipe
+`bbx-<nonce>.ack` in `$XDG_RUNTIME_DIR` (else the temp dir). Files are private to
+the user (mode 0600) and everything is removed when the session ends.
 
 The recorder's socket is `$XDG_RUNTIME_DIR/bbx/<session id>.sock` (without
 `XDG_RUNTIME_DIR`: `$TMPDIR/bbx-<uid>/`, then `/tmp/bbx-<uid>/`). The folder must be

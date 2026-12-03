@@ -108,6 +108,13 @@ ${__bbx_none[__bbx_read=1]-}   # the subscript sets the flag; `-` for `set -u`
 - Visible to the user only as an extra text in `echo "$PS0"`. The marker
   format and the event schema are unchanged.
 
+### Addition: zsh (2026-12-03)
+
+zsh sends the same `C` and `D` markers, from `preexec`, `precmd` and `zshexit`
+hooks instead of a `DEBUG` trap and `PROMPT_COMMAND`. How zsh loads them and the
+zsh-specific details are in [ADR 008](008-zsh-support.md). The marker format is
+unchanged.
+
 ## Consequences
 
 - The user's terminal integrations keep working; `bbx` is invisible.

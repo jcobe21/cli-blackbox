@@ -24,7 +24,8 @@ decisions write a short ADR in `docs/decisions/`.
 
 ## Building and testing
 
-You need a stable Rust toolchain (MSRV is in `Cargo.toml`, `rust-version`) and bash.
+You need a stable Rust toolchain (MSRV is in `Cargo.toml`, `rust-version`), bash
+and zsh.
 
 ```bash
 cargo build
@@ -38,10 +39,12 @@ and `musl-tools`.
 
 ### End-to-end tests
 
-`tests/record.rs` starts `bbx` and a real bash in a pseudo-terminal, types
-commands and checks the recorded session. They use a temporary `HOME` and
-`BBX_DATA_DIR`, so your own `~/.bashrc` and sessions are never touched. They
-need `/bin/bash`; run just them with `cargo test --test record`.
+`tests/record.rs` starts `bbx` and a real bash or zsh in a pseudo-terminal,
+types commands and checks the recorded session; most tests run once per shell.
+They use a temporary `HOME` and `BBX_DATA_DIR`, so your own `~/.bashrc`,
+`~/.zshrc` and sessions are never touched. A shell that isn't installed is
+skipped with a note (CI installs both); run just them with
+`cargo test --test record`.
 
 ### Snapshot tests
 

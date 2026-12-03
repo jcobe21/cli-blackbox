@@ -19,7 +19,7 @@ mod watch;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -30,6 +30,7 @@ use signal_hook::consts::{SIGHUP, SIGTERM, SIGWINCH};
 use signal_hook::iterator::Signals;
 use time::OffsetDateTime;
 
+use self::hooks::ShellKind;
 use crate::annotate;
 use crate::ipc::{self, Response};
 use crate::parser::{Marker, MarkerScanner, Piece, Tracker};
@@ -80,7 +81,7 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
     if !terminal::is_terminal() {
         bail!("`bbx start` needs an interactive terminal");
     }
-    let shell = bash_path()?;
+    let (shell, kind) = user_shell()?;
     // Must be read before any thread exists: the local time zone can't be
     // determined safely in a multi-threaded process.
     let local_start = OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc());
@@ -118,11 +119,11 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
     })?;
 
     let nonce = hooks::new_nonce()?;
-    let rcfile = hooks::RcFile::create_bash(&nonce, track_files)?;
+    let init = hooks::ShellInit::create(kind, &nonce, track_files)?;
     let files = if track_files {
         Some(watch::FileWatch::spawn(
             session.path.clone(),
-            rcfile.ack_path(),
+            init.ack_path(),
         )?)
     } else {
         None
@@ -142,9 +143,7 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
         .openpty(terminal::size().unwrap_or_default())
         .context("opening a pseudo-terminal")?;
     let mut cmd = CommandBuilder::new(&shell);
-    cmd.arg("--rcfile");
-    cmd.arg(rcfile.path());
-    cmd.arg("-i");
+    init.apply(&mut cmd);
     cmd.cwd(&cwd);
     cmd.env(SESSION_ENV, &session.id);
     match &ipc {
@@ -182,7 +181,10 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
 
     let mut recording = Recording {
         scanner: MarkerScanner::new(&nonce),
-        tracker: Tracker::new(),
+        tracker: match kind {
+            ShellKind::Bash => Tracker::new(),
+            ShellKind::Zsh => Tracker::for_zsh(),
+        },
         log,
         raw,
         screen: io::stdout(),
@@ -202,7 +204,7 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
     signals_handle.close();
     let _ = signal_thread.join();
     drop(raw_mode);
-    drop(rcfile);
+    drop(init);
 
     // A shell killed by a signal has no exit code.
     let exit_code = match status.signal() {
@@ -330,7 +332,7 @@ impl Recording {
                     let _ = self.screen.flush();
                     let result = self.raw.write_all(&bytes).context("writing output.raw");
                     self.note_error(result);
-                    self.tracker.output(bytes.len());
+                    self.tracker.output(&bytes);
                 }
                 Piece::Marker(marker) => self.handle_marker(marker),
                 Piece::Error { detail, raw } => {
@@ -498,24 +500,24 @@ fn handle_signals(
     }
 }
 
-/// bbx only has bash hooks so far, so `$SHELL` must be bash.
-fn bash_path() -> Result<PathBuf> {
-    let shell = std::env::var_os("SHELL")
+/// The shell to record: `$SHELL` (bash if it isn't set), which must be
+/// one bbx has hooks for. Its real path ends up in `meta.json`.
+fn user_shell() -> Result<(PathBuf, ShellKind)> {
+    choose_shell(std::env::var_os("SHELL"))
+}
+
+fn choose_shell(shell: Option<OsString>) -> Result<(PathBuf, ShellKind)> {
+    let shell = shell
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/bin/bash"));
-    if is_bash(&shell) {
-        Ok(shell)
-    } else {
-        bail!(
-            "only bash is supported for now, but $SHELL is {}. Try: SHELL=$(command -v bash) bbx start ...",
+    match ShellKind::of(&shell) {
+        Some(kind) => Ok((shell, kind)),
+        None => bail!(
+            "bbx can record bash and zsh, but $SHELL is {}. To record one of them, run e.g.: SHELL=$(command -v zsh) bbx start ...",
             shell.display()
-        )
+        ),
     }
-}
-
-fn is_bash(shell: &Path) -> bool {
-    shell.file_name() == Some(&OsString::from("bash"))
 }
 
 fn user_name() -> String {
@@ -529,10 +531,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recognizes_bash() {
-        assert!(is_bash(Path::new("/bin/bash")));
-        assert!(is_bash(Path::new("/usr/local/bin/bash")));
-        assert!(!is_bash(Path::new("/bin/zsh")));
-        assert!(!is_bash(Path::new("/bin/bashful")));
+    fn shell_comes_from_shell_variable_or_defaults_to_bash() {
+        let chosen = |s: Option<&str>| choose_shell(s.map(OsString::from)).unwrap();
+        let bash = (PathBuf::from("/bin/bash"), ShellKind::Bash);
+        assert_eq!(chosen(None), bash);
+        assert_eq!(chosen(Some("")), bash);
+        assert_eq!(
+            chosen(Some("/usr/local/bin/bash")),
+            (PathBuf::from("/usr/local/bin/bash"), ShellKind::Bash)
+        );
+        assert_eq!(
+            chosen(Some("/opt/homebrew/bin/zsh")),
+            (PathBuf::from("/opt/homebrew/bin/zsh"), ShellKind::Zsh)
+        );
+    }
+
+    #[test]
+    fn other_shells_are_refused_with_a_hint() {
+        let err = choose_shell(Some("/usr/bin/fish".into())).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("bash and zsh"), "{msg}");
+        assert!(msg.contains("/usr/bin/fish"), "{msg}");
+        assert!(msg.contains("SHELL=$(command -v zsh) bbx start"), "{msg}");
     }
 }
