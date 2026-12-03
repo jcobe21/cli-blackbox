@@ -71,8 +71,8 @@ const OFFSET: &[BorrowedFormatItem<'static>] =
 /// [`Sanitizer::sanitize`].** Commands, output, folders, notes, file paths,
 /// diffs, the title, the shell and the recorder's warnings can all hold
 /// secrets (a token pasted on a command line, a password a script printed),
-/// and a provider may send the prompt off the machine (CLAUDE.md, principle
-/// 4: redact before anything leaves).
+/// and a provider may send the prompt off the machine (CONTRIBUTING.md,
+/// principle 4: redact before anything leaves).
 ///
 /// It always redacts: `--no-redact` only concerns `report.md` (ADR 007).
 /// [`build_prompt`] takes the sanitizer as a parameter, so a test checks

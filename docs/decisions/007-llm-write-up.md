@@ -6,8 +6,8 @@
 
 M5 adds what the deterministic report (ADR 004) can't do: say *why* something
 failed, which attempt fixed it and what a reader should do next. That needs a
-model, and a model is either local (Ollama) or remote (Anthropic). CLAUDE.md
-asks for the LLM to be optional (principle 1), for secrets to be redacted
+model, and a model is either local (Ollama) or remote (Anthropic). The principles
+(CONTRIBUTING.md) ask for the LLM to be optional (principle 1), for secrets to be redacted
 before anything leaves the machine and for nothing to go to a remote API
 without an explicit flag (principle 4), and proposed `reqwest` for HTTP.
 
