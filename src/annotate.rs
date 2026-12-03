@@ -541,12 +541,7 @@ mod tests {
         refuse(&f.work.join("missing"), false, 1024, "no such file");
 
         let pipe = f.work.join("pipe");
-        rustix::fs::mkfifoat(
-            rustix::fs::CWD,
-            &pipe,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        )
-        .unwrap();
+        crate::sys::make_fifo(&pipe).unwrap();
         refuse(&pipe, false, 1024, "not a regular file");
 
         let big = f.work.join("big.bin");

@@ -483,7 +483,12 @@ fn works_with_an_array_prompt_command() {
     s.type_line("exit");
     assert_eq!(s.wait_for_exit(), 0);
     let log = fs::read_to_string(s.tmp.path().join("home/log")).unwrap();
-    assert!(log.contains("one\ntwo\n"));
+    if bash_version() < (5, 1) {
+        // Before bash 5.1 only the first element runs, with or without bbx.
+        assert!(log.contains("one\n") && !log.contains("two"), "{log}");
+    } else {
+        assert!(log.contains("one\ntwo\n"), "{log}");
+    }
 }
 
 #[test]
@@ -654,8 +659,18 @@ fn ctrl_d_at_the_first_prompt_records_nothing_in(shell: Shell) {
             s.wait_for_prompts(2);
         }
         s.type_keys("\x04");
-        // As in the plain shell, Ctrl-D passes on the last status: 130 after Ctrl-C.
-        assert_eq!(s.wait_for_exit(), if ctrl_c_first { 130 } else { 0 });
+        // As in the plain shell, Ctrl-D passes on the last status, which after
+        // Ctrl-C is 130 (1 in bash 3.2, 128 in bash 4.0).
+        let after_ctrl_c = match shell {
+            Shell::Zsh => 130,
+            Shell::Bash => match bash_version() {
+                v if v < (4, 0) => 1,
+                v if v < (4, 1) => 128,
+                _ => 130,
+            },
+        };
+        let expected = if ctrl_c_first { after_ctrl_c } else { 0 };
+        assert_eq!(s.wait_for_exit(), expected);
         let events = s.events();
         assert!(command_starts(&events).is_empty(), "{events:#?}");
         assert_eq!(events.last().unwrap()["type"], "session_end");
@@ -667,6 +682,10 @@ fn ctrl_d_at_the_first_prompt_records_nothing_in(shell: Shell) {
 /// with `shopt -u promptvars` (PS0 printed as is) our part must not show.
 #[test]
 fn the_users_ps0_still_works_and_ours_never_shows() {
+    if bash_version() < (4, 4) {
+        eprintln!("skipped: PS0 needs bash 4.4");
+        return;
+    }
     let mut s = Recorded::start(Shell::Bash, "e2e ps0", "set -u\nPS0='[$((6*7))]'\n");
     s.type_line("echo one");
     s.wait_for_command("echo one");
@@ -699,6 +718,18 @@ fn the_users_ps0_still_works_and_ours_never_shows() {
         ],
         "{events:#?}"
     );
+}
+
+/// (major, minor) of the bash the tests record, for the few things old bash
+/// (macOS ships 3.2) does differently even without bbx.
+fn bash_version() -> (u32, u32) {
+    let out = std::process::Command::new("/bin/bash")
+        .args(["-c", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let mut parts = text.split_whitespace().map(|p| p.parse().unwrap());
+    (parts.next().unwrap(), parts.next().unwrap())
 }
 
 fn command_starts(events: &[Value]) -> Vec<&str> {
@@ -773,7 +804,13 @@ fn multi_line_commands_and_unicode_are_kept_verbatim() {
 fn multi_line_commands_and_unicode_are_kept_verbatim_in(shell: Shell) {
     let mut s = Recorded::start(shell, "e2e multiline", "");
     s.type_line("cat <<EOF\rñandú 🚀\rEOF");
-    let heredoc = s.wait_for_command("cat <<EOF\nñandú 🚀\nEOF");
+    // bash before 4.0 keeps only the first line of a here-document in history.
+    let line = if matches!(shell, Shell::Bash) && bash_version() < (4, 0) {
+        "cat <<EOF"
+    } else {
+        "cat <<EOF\nñandú 🚀\nEOF"
+    };
+    let heredoc = s.wait_for_command(line);
     assert!(s.output_of(&heredoc).contains("ñandú 🚀"));
     s.type_line("exit");
     s.wait_for_exit();
@@ -907,7 +944,8 @@ fn track_files_records_changes_and_diffs_that_replay_in(shell: Shell) {
     // Instant changes by the shell itself: the hook waits for bbx's snapshot.
     let created = run(&mut s, "printf 'one\\n' > notes.txt");
     let appended = run(&mut s, "echo two >> notes.txt");
-    let edited = run(&mut s, "sed -i s/one/ONE/ notes.txt");
+    // `-i.bak`: BSD sed (macOS) takes no `-i` without a suffix.
+    let edited = run(&mut s, "sed -i.bak s/one/ONE/ notes.txt");
     let secret = run(&mut s, "echo hunter2 > api_token.txt");
     let untouched = run(&mut s, "cat notes.txt");
     let removed = run(&mut s, "rm notes.txt");
@@ -1268,9 +1306,10 @@ fn a_socket_left_by_kill_9_does_not_break_the_next_session() {
         .success();
     assert_eq!(s.events().last().unwrap()["type"], "note");
 
-    // Old enough to be tidied up by the next recorder.
+    // Old enough to be tidied up by the next recorder. (`-t` rather than
+    // GNU's `-d "2 minutes ago"`, so this also runs on macOS.)
     let aged = std::process::Command::new("touch")
-        .args(["-h", "-d", "2 minutes ago"])
+        .args(["-h", "-t", "200001010000"])
         .arg(&stale[0])
         .status()
         .unwrap();

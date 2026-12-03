@@ -19,6 +19,7 @@ mod redact;
 mod remove;
 mod report;
 mod store;
+mod sys;
 mod view;
 
 use std::io::{IsTerminal, Write};

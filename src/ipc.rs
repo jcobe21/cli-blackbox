@@ -41,8 +41,12 @@ const MAX_RESPONSE: u64 = 64 * 1024;
 /// How long the recorder waits for a client to send its request, so one
 /// that connects and says nothing can't hold up the next note for long.
 const SERVER_IO_TIMEOUT: Duration = Duration::from_secs(5);
-/// `sun_path` is 108 bytes on Linux, including the closing NUL.
+/// Longest socket path, without the closing NUL: `sun_path` is 108 bytes on
+/// Linux but only 104 on macOS and the BSDs.
+#[cfg(target_os = "linux")]
 const MAX_SOCKET_PATH: usize = 107;
+#[cfg(not(target_os = "linux"))]
+const MAX_SOCKET_PATH: usize = 103;
 /// A socket nobody listens on is only cleaned up once it is this old: a
 /// recorder starting right now may have bound it but not be listening yet.
 pub const STALE_AGE: Duration = Duration::from_secs(60);
@@ -128,16 +132,28 @@ pub fn socket_path(id: &str) -> PathBuf {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|d| !d.is_empty())
         .map(PathBuf::from);
-    socket_path_in(runtime.as_deref(), id)
+    socket_path_in(
+        runtime.as_deref(),
+        &std::env::temp_dir(),
+        id,
+        MAX_SOCKET_PATH,
+    )
 }
 
-/// `<runtime dir>/bbx/<id>.sock`, or, when that is too long for a socket
-/// address, a shorter name or folder: a fixed-size hash of the id, then the
-/// temp dir, then `/tmp`.
-fn socket_path_in(runtime_dir: Option<&Path>, id: &str) -> PathBuf {
+/// `<runtime dir>/bbx/<id>.sock`, or, when that is longer than `max_len`
+/// (a socket address is small), a shorter name or folder: a fixed-size hash
+/// of the id, then the temp dir, then `/tmp`. macOS has no runtime dir and
+/// a long per-user temp dir (`/var/folders/…/T/`), so there it is usually
+/// `<temp dir>/bbx-<uid>/<hash>.sock`.
+fn socket_path_in(
+    runtime_dir: Option<&Path>,
+    temp_dir: &Path,
+    id: &str,
+    max_len: usize,
+) -> PathBuf {
     let uid = rustix::process::getuid().as_raw();
     let mut dirs: Vec<PathBuf> = runtime_dir.map(|d| d.join("bbx")).into_iter().collect();
-    dirs.push(std::env::temp_dir().join(format!("bbx-{uid}")));
+    dirs.push(temp_dir.join(format!("bbx-{uid}")));
     let last_resort = PathBuf::from(format!("/tmp/bbx-{uid}"));
     dirs.push(last_resort.clone());
     let hashed = format!("{:016x}.sock", fnv1a(id));
@@ -145,7 +161,7 @@ fn socket_path_in(runtime_dir: Option<&Path>, id: &str) -> PathBuf {
     for dir in &dirs {
         for name in &names {
             let path = dir.join(name);
-            if path.as_os_str().len() <= MAX_SOCKET_PATH {
+            if path.as_os_str().len() <= max_len {
                 return path;
             }
         }
@@ -486,25 +502,54 @@ mod tests {
     #[test]
     fn socket_path_fits_in_a_socket_address() {
         let id = "20261019-090507-board-bring-up";
+        let tmp = Path::new("/tmp");
+        let at =
+            |runtime: Option<&Path>, id: &str| socket_path_in(runtime, tmp, id, MAX_SOCKET_PATH);
         assert_eq!(
-            socket_path_in(Some(Path::new("/run/user/1000")), id),
+            at(Some(Path::new("/run/user/1000")), id),
             Path::new("/run/user/1000/bbx/20261019-090507-board-bring-up.sock")
         );
         // A long runtime dir: same folder, shorter (hashed) name.
         let long = PathBuf::from(format!("/run/{}", "d".repeat(70)));
-        let path = socket_path_in(Some(&long), id);
+        let path = at(Some(&long), id);
         assert_eq!(path.parent().unwrap(), long.join("bbx"));
         assert_eq!(
             path.file_name().unwrap().len(),
             "0123456789abcdef.sock".len()
         );
-        assert_eq!(path, socket_path_in(Some(&long), id), "stable");
-        assert_ne!(path, socket_path_in(Some(&long), "20261019-090507-other"));
+        assert_eq!(path, at(Some(&long), id), "stable");
+        assert_ne!(path, at(Some(&long), "20261019-090507-other"));
         // Too long even for that: another folder.
         let huge = PathBuf::from(format!("/run/{}", "d".repeat(120)));
-        let path = socket_path_in(Some(&huge), id);
+        let path = at(Some(&huge), id);
         assert!(!path.starts_with(&huge));
         assert!(path.as_os_str().len() <= MAX_SOCKET_PATH);
+    }
+
+    /// macOS: no `XDG_RUNTIME_DIR`, a long per-user `$TMPDIR` (with a
+    /// trailing slash) and a 104-byte `sun_path`.
+    #[test]
+    fn socket_path_on_macos_uses_the_user_temp_dir() {
+        const MACOS_MAX: usize = 103;
+        let uid = rustix::process::getuid().as_raw();
+        let tmpdir = Path::new("/var/folders/zz/zyxvpxvq6csfxvn_n0000000000000/T/");
+        let dir = tmpdir.join(format!("bbx-{uid}"));
+        // A short title fits as it is.
+        let short = socket_path_in(None, tmpdir, "20261019-090507-build", MACOS_MAX);
+        assert_eq!(short, dir.join("20261019-090507-build.sock"));
+        // The longest slug (40 characters) plus a "-2" for a second session
+        // in the same second: still the private temp dir, hashed name.
+        let id = format!("20261019-090507-{}-2", "a".repeat(40));
+        let path = socket_path_in(None, tmpdir, &id, MACOS_MAX);
+        assert_eq!(path.parent().unwrap(), dir);
+        assert!(path.as_os_str().len() <= MACOS_MAX, "{}", path.display());
+        // A temp dir too long even for a hashed name: /tmp/bbx-<uid>.
+        let deep = PathBuf::from(format!("/var/folders/{}/T", "x".repeat(90)));
+        let path = socket_path_in(None, &deep, &id, MACOS_MAX);
+        assert_eq!(
+            path.parent().unwrap(),
+            Path::new(&format!("/tmp/bbx-{uid}"))
+        );
     }
 
     /// A server in a fresh private folder that answers notes with `seq` 7

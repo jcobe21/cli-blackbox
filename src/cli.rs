@@ -29,7 +29,8 @@ Quick start:
   bbx report <id>                 write report.md, a readable account
   bbx report last                 ...of the most recent session
 
-Sessions are kept in ~/.local/share/cli-blackbox/sessions/<id>/:
+Sessions are kept in ~/.local/share/cli-blackbox/sessions/<id>/
+(on macOS in ~/Library/Application Support/cli-blackbox/sessions/<id>/):
   meta.json      title, host, user, start and end time
   events.jsonl   one line per event (command started, finished, ...)
   output.raw     the terminal output exactly as you saw it

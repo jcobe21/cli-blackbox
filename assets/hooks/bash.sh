@@ -55,6 +55,7 @@ __bbx_get_trap() {
 __bbx_hist_re='^ *([0-9]+)[* ] (.*)$'
 __bbx_armed=0     # 1 from the end of PROMPT_COMMAND until a command line starts
 __bbx_running=0   # 1 while a command line we reported is running
+__bbx_ack_owed=0  # answers bbx sent after we stopped waiting (used before bash 4.0)
 __bbx_next_hist=  # history number the next command line gets if it is saved
 __bbx_read=0      # set to 1 by PS0 once bash has read a line at the prompt
 __bbx_ps0_on=0    # 1 while PS0 carries our part, so __bbx_read can be trusted
@@ -64,10 +65,15 @@ __bbx_ps0_on=0    # 1 while PS0 carries our part, so __bbx_read can be trusted
 # subscript sets __bbx_read=1; the element doesn't exist, so it prints
 # nothing (the `-` keeps `set -u` happy). PS0 needs bash 4.4.
 __bbx_ps0='${__bbx_none[__bbx_read=1]-}'
-__bbx_has_ps0=0
-if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))); then
-    __bbx_has_ps0=1
-fi
+
+# bash version as one number (5.2 -> 502). macOS still ships bash 3.2, so
+# newer features are used only where they exist:
+#   4.0  `read -t 0` tells whether input is waiting
+#   4.1  `exec {var}<>file` picks a free file descriptor
+#   4.4  PS0
+#   5.1  $HISTCMD usable in PROMPT_COMMAND and traps (it reads 1 before);
+#        PROMPT_COMMAND can be an array
+__bbx_version=$((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))
 
 # DEBUG trap: runs before every simple command, but only the first one after
 # the prompt is a new command line.
@@ -75,12 +81,22 @@ __bbx_preexec() {
     [[ $__bbx_armed == 1 ]] || return 0
     # Tab completion and `bind -x` widgets run code at the prompt too.
     [[ -n ${COMP_LINE-} || -n ${READLINE_POINT-} ]] && return 0
+    # With `set -T` the trap also runs inside functions, ours included (e.g.
+    # __bbx_on_exit after Ctrl-D); a line of ours is never the user's.
+    [[ ${FUNCNAME[1]-} == __bbx_* ]] && return 0
     # No line was read since the prompt, and this isn't PROMPT_COMMAND
     # coming round again: a trap is running at the prompt, e.g. the EXIT
     # trap after Ctrl-D or a hangup. $BASH_COMMAND still names the previous
     # command, so reporting it would log a phantom copy of it (QA-01).
     # Stay armed for the user's next line.
     if [[ $__bbx_read == 0 && $__bbx_ps0_on == 1 && $BASH_COMMAND != __bbx_precmd ]]; then
+        return 0
+    fi
+    # Without PS0 (bash before 4.4), a trap at the prompt still shows up
+    # here. Up to bash 4.2, $BASH_COMMAND then names the last line of
+    # __bbx_arm, which no line typed at the prompt can be. (bash 4.3 names
+    # the previous command instead, so there Ctrl-D still logs a phantom.)
+    if [[ $__bbx_ps0_on == 0 && $BASH_COMMAND == 'return "$__bbx_arm_status"' ]]; then
         return 0
     fi
     __bbx_armed=0
@@ -116,12 +132,19 @@ __bbx_preexec() {
 __bbx_send_start() {
     if [[ -n ${__bbx_ack_fd-} ]]; then
         local reply
-        # Answers left over from a wait that timed out.
-        while read -r -t 0 -u "$__bbx_ack_fd"; do
-            read -r -u "$__bbx_ack_fd" reply
-        done
+        # Answers left over from a wait that timed out. Before bash 4.0
+        # `read -t 0` always fails, so there they are counted instead.
+        if ((__bbx_version >= 400)); then
+            while read -r -t 0 -u "$__bbx_ack_fd"; do
+                read -r -u "$__bbx_ack_fd" reply
+            done
+        else
+            while ((__bbx_ack_owed > 0)) && read -r -t 1 -u "$__bbx_ack_fd" reply; do
+                __bbx_ack_owed=$((__bbx_ack_owed - 1))
+            done
+        fi
         __bbx_marker C "$1" "$2"
-        read -r -t 2 -u "$__bbx_ack_fd" reply
+        read -r -t 2 -u "$__bbx_ack_fd" reply || __bbx_ack_owed=$((__bbx_ack_owed + 1))
     else
         __bbx_marker C "$1" "$2"
     fi
@@ -144,13 +167,15 @@ __bbx_precmd() {
     return "$status"
 }
 
-# EXIT trap. $BASH_COMMAND still names what was running when the shell began
-# to exit. Only `exit`/`logout` really finished; if a signal (e.g. a hangup)
-# ended the shell during another command, $? is meaningless, so that command
-# is left as "never finished" (ADR 001) rather than given a made-up status.
+# EXIT trap. $1 is $BASH_COMMAND as the trap began: what was running when
+# the shell began to exit (read in the trap itself, because before bash 5.1
+# it changes inside functions). Only `exit`/`logout` really finished; if a
+# signal (e.g. a hangup) ended the shell during another command, $? is
+# meaningless, so that command is left as "never finished" (ADR 001) rather
+# than given a made-up status.
 __bbx_on_exit() {
     local status=$?
-    case $BASH_COMMAND in
+    case $1 in
     exit | 'exit '* | logout | 'logout '* | 'builtin exit'*) __bbx_done "$status" ;;
     esac
     return "$status"
@@ -160,7 +185,7 @@ __bbx_on_exit() {
 # extended, not lost. With `shopt -u promptvars` bash would print PS0 as
 # it is, so our part is taken out and __bbx_read is not trusted.
 __bbx_watch_ps0() {
-    [[ $__bbx_has_ps0 == 1 ]] || return 0
+    ((__bbx_version >= 404)) || return 0
     if shopt -q promptvars; then
         [[ ${PS0-} == *"$__bbx_ps0"* ]] || PS0=${PS0-}$__bbx_ps0
         __bbx_ps0_on=1
@@ -171,18 +196,36 @@ __bbx_watch_ps0() {
     return 0
 }
 
+# Sets __bbx_next_hist to the number after the newest history entry, for
+# bash before 5.1 (no usable $HISTCMD; costs one subshell per prompt).
+__bbx_next_hist_from_list() {
+    local line
+    line=$(HISTTIMEFORMAT='' builtin history 1)
+    if [[ $line =~ $__bbx_hist_re ]]; then
+        __bbx_next_hist=$((BASH_REMATCH[1] + 1))
+    else
+        __bbx_next_hist=1
+    fi
+}
+
 # Last in PROMPT_COMMAND: from here on, the next DEBUG trap is the user's.
 # Armed last, so that with `set -T` our own lines here aren't taken for it.
 __bbx_arm() {
-    local status=$?
-    __bbx_next_hist=$HISTCMD
+    local __bbx_arm_status=$?
+    if ((__bbx_version >= 501)); then
+        __bbx_next_hist=$HISTCMD
+    else
+        __bbx_next_hist_from_list
+    fi
     __bbx_read=0
     __bbx_watch_ps0
     __bbx_armed=1
-    return "$status"
+    return "$__bbx_arm_status"
 }
 
-if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
+# Before bash 5.1 only the first element of an array PROMPT_COMMAND runs,
+# and that is what $PROMPT_COMMAND names, so the string form covers it.
+if ((__bbx_version >= 501)) && [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
     PROMPT_COMMAND=(__bbx_precmd "${PROMPT_COMMAND[@]}" __bbx_arm)
 else
     PROMPT_COMMAND=__bbx_precmd$'\n'${PROMPT_COMMAND-}$'\n'__bbx_arm
@@ -194,11 +237,17 @@ __bbx_nl=$'\n'
 __bbx_get_trap DEBUG
 trap "${__bbx_trap:+$__bbx_trap$__bbx_nl}__bbx_preexec" DEBUG
 __bbx_get_trap EXIT
-trap "__bbx_on_exit${__bbx_trap:+$__bbx_nl$__bbx_trap}" EXIT
+trap "__bbx_on_exit \"\$BASH_COMMAND\"${__bbx_trap:+$__bbx_nl$__bbx_trap}" EXIT
 unset __bbx_trap __bbx_nl
 
 # With --track-files, bbx answers on a private pipe (path set by the rcfile).
-# Opened read-write so opening never blocks.
+# Opened read-write so opening never blocks. Bash before 4.1 can't pick a
+# free descriptor itself (`{var}<>`), so there it gets a fixed, high one.
 if [[ -n ${__bbx_ack-} ]]; then
-    exec {__bbx_ack_fd}<>"$__bbx_ack" || unset __bbx_ack_fd
+    if ((__bbx_version >= 401)); then
+        exec {__bbx_ack_fd}<>"$__bbx_ack" || unset __bbx_ack_fd
+    else
+        __bbx_ack_fd=62
+        exec 62<>"$__bbx_ack" || unset __bbx_ack_fd
+    fi
 fi

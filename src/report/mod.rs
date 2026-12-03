@@ -653,12 +653,7 @@ mod tests {
             let diffs = session.path.join("diffs");
             fs::create_dir(&diffs).unwrap();
             std::os::unix::fs::symlink(&private, diffs.join("link.diff")).unwrap();
-            rustix::fs::mkfifoat(
-                rustix::fs::CWD,
-                diffs.join("fifo.diff"),
-                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-            )
-            .unwrap();
+            crate::sys::make_fifo(&diffs.join("fifo.diff")).unwrap();
 
             let loaded = load_with(&session, true).unwrap();
             let Entry::Command(c) = &loaded.entries[0] else {

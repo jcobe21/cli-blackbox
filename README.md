@@ -38,7 +38,8 @@ bbx report last --llm ollama              # optional: an LLM write-up too
 
 ## Install
 
-Linux only for now (x86_64 and aarch64). `bbx` is a single static binary: no root
+Linux (x86_64 and aarch64) and macOS (Apple silicon and Intel). On Linux `bbx`
+is a single static binary; on macOS it needs only the system libraries. No root
 and no runtime dependencies.
 
 ### Download a release
@@ -48,7 +49,8 @@ Pick the archive for your architecture from the
 
 ```bash
 VERSION=0.1.0
-TARGET=x86_64-unknown-linux-musl          # or aarch64-unknown-linux-musl
+TARGET=x86_64-unknown-linux-musl          # or aarch64-unknown-linux-musl,
+                                          # aarch64-apple-darwin, x86_64-apple-darwin
 BASE=https://github.com/jcobe21/cli-blackbox/releases/download/v$VERSION
 
 curl -fLO "$BASE/bbx-$VERSION-$TARGET.tar.gz"
@@ -60,7 +62,24 @@ install -Dm755 "bbx-$VERSION-$TARGET/bbx" ~/.local/bin/bbx
 bbx --version
 ```
 
-Make sure `~/.local/bin` is on your `PATH`.
+Make sure `~/.local/bin` is on your `PATH`. On macOS, which has neither
+`sha256sum` nor `install -D`, use instead:
+
+```bash
+grep " bbx-$VERSION-$TARGET.tar.gz" SHA256SUMS | shasum -a 256 -c
+mkdir -p ~/.local/bin && install -m755 "bbx-$VERSION-$TARGET/bbx" ~/.local/bin/bbx
+```
+
+The macOS binaries are not signed. Downloaded with `curl` they just run; a copy
+downloaded with a browser needs `xattr -d com.apple.quarantine bbx` once.
+
+### macOS notes
+
+- `bbx` records your `$SHELL`, which on macOS is zsh by default. To record
+  bash instead, start with `SHELL=/bin/bash bbx start "…"`: the bash 3.2 that
+  comes with macOS works, and so does a newer one from Homebrew.
+- Like `bash` typed in a terminal, a recorded bash reads `~/.bashrc`, not
+  `~/.bash_profile`.
 
 ### Build from source
 
@@ -123,7 +142,8 @@ session id.
 ## Where data lives
 
 Sessions are stored in `~/.local/share/cli-blackbox/sessions/<YYYYMMDD-HHMMSS>-<slug>/`
-(set `BBX_DATA_DIR` to use another directory):
+(on macOS in `~/Library/Application Support/cli-blackbox/sessions/`; set
+`BBX_DATA_DIR` to use another directory):
 
 ```
 meta.json        title, host, user, shell, start/end
@@ -215,9 +235,9 @@ and [docs/testing.md](docs/testing.md).
 ## Status and roadmap
 
 Early development; the interface may still change before 1.0. Supported today:
-Linux (x86_64, aarch64), **bash and zsh**, with an optional LLM write-up
-(Ollama or Anthropic). Planned: more export formats, collectors for domain
-logs. See the [changelog](CHANGELOG.md) for what each version contains.
+Linux (x86_64, aarch64) and macOS, **bash (3.2 or newer) and zsh**, with an
+optional LLM write-up (Ollama or Anthropic). Planned: more export formats,
+collectors for domain logs. See the [changelog](CHANGELOG.md) for what each version contains.
 
 ## Contributing
 

@@ -42,10 +42,10 @@ Two rules that keep the end-to-end tests reliable:
 
 ## Count
 
-**2026-12-03, zsh support: 316 tests** (248 unit, 36 CLI, 32 end-to-end, 19 of
-which run once per shell), none ignored. Before it: 300 (237 unit, 36 CLI, 27
-end-to-end). The inventory below is the one from 2026-10-21; what the test pass
-of 2026-11-27, the fixes of 2026-12-03, M5 and zsh added is listed after it.
+**2026-12-04, zsh and macOS merged: 319 tests** (251 unit, 36 CLI, 32 end-to-end, 19 of
+which run once per shell), none ignored.** Before them: 300 (237 unit, 36
+CLI, 27 end-to-end). The inventory below is the one from 2026-10-21; what the test
+pass of 2026-11-27, the fixes of 2026-12-03, M5, zsh and old bash added is listed after it.
 
 ## Inventory (104 tests, 2026-10-21)
 
@@ -222,6 +222,38 @@ in `tests/cli.rs`), and Anthropic tests use the key `test-key-not-real`.
 - **Not tested yet:** a real Ollama and the real Anthropic API (by hand, before
   the release), and the consent prompt typed into a real terminal.
 
+## Old bash and macOS (2026-12-04)
+
+macOS ships bash 3.2, and long-term-support servers run 4.x, so the hooks were
+checked on bash 3.2, 4.0, 4.1, 4.2, 4.3, 4.4, 5.0, 5.1 and 5.2. The static musl
+test binaries ran in podman containers built from the official `bash:<version>`
+images (Alpine, plus `python3` for the QA drivers), with the worktree mounted
+at the same path so `CARGO_BIN_EXE_bbx` resolves:
+
+```bash
+cargo test --target x86_64-unknown-linux-musl --no-run
+podman run --rm --userns=keep-id -v "$PWD:$PWD:z" -w "$PWD" \
+  -e SHELL=/bin/bash -e TERM=xterm-256color -e HOME=/tmp \
+  <image with bash:3.2> target/x86_64-unknown-linux-musl/debug/deps/record-<hash>
+```
+
+- `tests/record.rs` passes on all of them except 4.3, where the three Ctrl-D /
+  idle-kill phantom tests fail (known limitation). Where plain old bash
+  behaves differently (no `PS0`, here-documents, the status after Ctrl-C, array
+  `PROMPT_COMMAND`), the tests check what plain bash does, using
+  `bash_version()`.
+- A scripted pass with `scripts/qa/ptydrv.py` (basic commands, notes, Ctrl-D,
+  `exit 3`, the user's EXIT/DEBUG traps and `PROMPT_COMMAND`, `HISTCONTROL`,
+  `--track-files`, `set -T`) gave the same events on every version, apart from
+  the differences above.
+- The `--track-files` wait was checked with a fake late answer on 3.2, where
+  `read -t 0` always fails.
+
+macOS itself: `cargo zigbuild --target {aarch64,x86_64}-apple-darwin
+--all-targets` links, and `cargo clippy` with zig as the C compiler for `ring`
+is clean for both targets. Running needs a Mac: the CI `macos` job runs clippy
+and all tests on Apple silicon, recording `/bin/bash` 3.2.
+
 ## Exploratory checks (2026-10-19)
 
 Scripted with Python's `pty` module against the real binary.
@@ -348,7 +380,7 @@ for the 4.4 MB `dnf` session; the report keeps its one `Curl error (35)` line).
 - File tracking with `nano` and `vim` by a person (scripted `vi` only).
 - A disk filling up during a recording (the code warns at the end; no test).
 - Prompt frameworks that rewrite `PROMPT_COMMAND` (bash-preexec, starship).
-- Older bash versions (4.x) as found on long-term-support servers.
 - zsh by a person in a real terminal, and with real oh-my-zsh, powerlevel10k and
   zsh-autosuggestions setups (simulated only); zsh older than 5.9; macOS's
   system `zshrc` (the `HISTFILE` fix for it is not covered by a test).
+- bbx on a real Mac by hand (CI runs the tests on macOS, see below).
