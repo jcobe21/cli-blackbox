@@ -12,24 +12,24 @@ Set WindowBar Colorful
 Hide
 Type "/vhs/setup.sh && exec su - user" Enter
 Sleep 1.5s
-Type "cd ~/fw/blinky && clear" Enter
+Type "cd ~/shop-api && clear" Enter
 Sleep 500ms
 Show
 
 # Scene: start recording
-Type 'bbx start "STM32 flash fails"' Sleep 300ms Enter
+Type 'bbx start "Tests fail after a reboot"' Sleep 300ms Enter
 Sleep 2.5s
 
 # Scene: work as usual
-Type "make flash" Sleep 200ms Enter
-Sleep 2.2s
-Type "st-info --probe" Sleep 200ms Enter
+Type "npm test" Sleep 200ms Enter
+Sleep 2.5s
+Type 'bbx note "postgres container is down after the reboot"' Sleep 200ms Enter
 Sleep 1.2s
-Type 'bbx note "swapped USB cable, ST-Link LED on"' Sleep 200ms Enter
-Sleep 1.2s
-Type "export GITHUB_TOKEN=ghp_4f9Kq2LmZx81TbVwR7cYpN3sHdE0uJa6GiOo" Sleep 200ms Enter
+Type "export DATABASE_URL=postgres://shop:Xk9mP2vQ7rT4@localhost:5432/shop" Sleep 200ms Enter
 Sleep 800ms
-Type "make flash" Sleep 200ms Enter
+Type "docker compose up -d db" Sleep 200ms Enter
+Sleep 1.2s
+Type "npm test" Sleep 200ms Enter
 Sleep 2.5s
 
 # Scene: one command

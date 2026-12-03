@@ -1,0 +1,6 @@
+#!/bin/bash
+# Fake `docker compose up -d db` for the bbx demo.
+touch /tmp/.demo-db-up
+echo "[+] Running 2/2"
+echo " ✔ Network shop-api_default  Created"
+echo " ✔ Container shop-api-db-1   Started"

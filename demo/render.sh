@@ -6,4 +6,4 @@ set -e
 cd "$(dirname "$0")"
 for b in bbx glow; do [ -x "$b" ] || { echo "copy a $b binary into $(pwd) first" >&2; exit 1; }; done
 podman image exists localhost/bbx-vhs || podman build -q -t bbx-vhs -f Containerfile .
-podman run --rm --hostname lab -v "$PWD":/vhs:Z -w /vhs localhost/bbx-vhs demo.tape
+podman run --rm --hostname dev -v "$PWD":/vhs:Z -w /vhs localhost/bbx-vhs demo.tape

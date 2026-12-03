@@ -1,6 +1,7 @@
-0.2 3.3 Start recording. Your shell stays the same.
-3.4 15.3 Work as usual: it fails, you try things, you take a note.
-15.4 18.0 Done? One command writes the report.
-18.1 20.6 A readable report, made on your machine.
-20.7 25.6 What failed, what was tried next, and whether it worked.
-25.7 30.3 Secrets are redacted before you share it.
+0.2 4.0 Start recording. Your shell stays the same.
+4.1 8.0 Work as usual: the tests fail.
+8.1 17.4 You take a note and try a fix.
+17.5 20.4 Now the tests pass.
+20.5 25.0 Done? One command writes the report.
+25.2 32.5 What failed, what was tried next, and whether it worked.
+32.6 37.8 Secrets are redacted before you share it.

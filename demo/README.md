@@ -3,9 +3,10 @@
 The GIF in the main README is rendered from these files, so it can be
 re-recorded after any change.
 
-The session is **simulated**: `fakebin/make` and `fakebin/st-info` print what a
-loose ST-Link cable looks like (the first flash fails, the second one works), so
-no board or ARM toolchain is needed. Everything `bbx` shows and writes is real.
+The session is **simulated**: `fakebin/npm` and `fakebin/docker` play a Node API
+whose tests fail because its Postgres container is down, until
+`docker compose up -d db` runs. No Node, Docker or database is needed.
+Everything `bbx` shows and writes is real.
 
 ```bash
 cargo build --release --target x86_64-unknown-linux-musl
@@ -18,6 +19,7 @@ cp "$(command -v glow)" .        # https://github.com/charmbracelet/glow, render
 | File | What it is |
 |---|---|
 | `demo.tape` | the [VHS](https://github.com/charmbracelet/vhs) script: what is typed and when |
-| `setup.sh` | runs hidden first: a plain `user`, the fake firmware folder, tools on `PATH` |
+| `setup.sh` | runs hidden first: a plain `user`, the fake project folder, tools on `PATH` |
 | `captions.txt` | the captions under the terminal: start, end (seconds), text |
+| `cut.txt` | optional: stretches of the recording to drop (start, end), timed before captions |
 | `Containerfile` | the VHS image plus `less` |

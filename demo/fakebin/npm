@@ -1,0 +1,24 @@
+#!/bin/bash
+# Fake `npm test` for the bbx demo: fails while the database container is
+# down, passes once `docker compose up -d db` has run.
+echo
+echo "> shop-api@2.4.0 test"
+echo "> jest"
+echo
+sleep 0.3
+echo " PASS  src/cart/cart.test.ts"
+if [ ! -e /tmp/.demo-db-up ]; then
+  echo " FAIL  src/api/orders.test.ts"
+  echo "  ● GET /orders › returns the user's orders"
+  echo
+  echo "    Error: connect ECONNREFUSED 127.0.0.1:5432"
+  echo "        at TCPConnectWrap.afterConnect (node:net:1611:16)"
+  echo
+  echo "Tests:       3 failed, 39 passed, 42 total"
+  exit 1
+fi
+echo " PASS  src/api/orders.test.ts"
+echo " PASS  src/api/users.test.ts"
+echo
+echo "Tests:       42 passed, 42 total"
+echo "Time:        3.81 s"

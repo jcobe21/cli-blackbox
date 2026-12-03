@@ -20,9 +20,9 @@ for the situations that shaped the design.
 
 ## Demo
 
-![bbx records a failing STM32 flash, then writes a report of what failed, what was tried next and how to reproduce it, with a token redacted](docs/demo.gif)
+![bbx records a session where the tests fail until the database container is started, then writes a report of what failed, what was tried next and how to reproduce it, with a password redacted](docs/demo.gif)
 
-<sub>The board in the demo is simulated so it can be re-recorded anywhere: see [demo/](demo/).</sub>
+<sub>The project in the demo is simulated so it can be re-recorded anywhere: see [demo/](demo/).</sub>
 
 ```bash
 bbx start "Checkout API test fails"       # opens a recorded shell
