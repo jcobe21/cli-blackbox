@@ -81,5 +81,7 @@ jobs:
         run: |
           bin=target/x86_64-unknown-linux-musl/release/bbx
           file "$bin"
-          if ldd "$bin" >/dev/null 2>&1; then echo "binary is dynamically linked" >&2; exit 1; fi
+          # A static (or static-pie) binary has no program interpreter. `ldd`
+          # can't tell: it exits 0 on static-pie binaries.
+          if readelf -l "$bin" | grep -q INTERP; then echo "binary is dynamically linked" >&2; exit 1; fi
           "$bin" --version

@@ -64,7 +64,7 @@ Make sure `~/.local/bin` is on your `PATH`.
 
 ### Build from source
 
-You need a stable Rust toolchain (1.85 or newer). In one line:
+You need a stable Rust toolchain (1.88 or newer). In one line:
 
 ```bash
 cargo install --locked --git https://github.com/jcobe21/cli-blackbox
