@@ -51,7 +51,7 @@ jobs:
           mkdir -p "dist/$name"
           cp "target/${{ matrix.target }}/release/bbx" LICENSE-APACHE LICENSE-MIT THIRD-PARTY-LICENSES.md README.md CHANGELOG.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bbx-${{ matrix.target }}
           path: dist/*.tar.gz
