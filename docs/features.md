@@ -128,13 +128,15 @@ and `bbx list` keep everything. Design and reasons: [ADR 006](decisions/006-reda
 
 | Feature | Status |
 |---|---|
-| Known token formats: GitHub, GitLab, Slack, Stripe, Google, AWS, OpenAI, Anthropic, npm, JWTs | ✅ / 🔎 |
-| Private key blocks (OpenSSH, PKCS#8, RSA, PGP), also cut ones | ✅ / 🔎 |
-| Passwords in URLs, `mysql -p…`, `sshpass -p`, `curl -u`, `--password`, `Authorization:` headers, `~/.netrc` | ✅ / 🔎 |
+| Known token formats: GitHub, GitLab, Slack, Stripe, Google, AWS, OpenAI, Anthropic, npm, Vault (`hvs.`/`hvb.`/`hvr.`), Hugging Face (`hf_`), JWTs | ✅ / 🔎 |
+| Private key blocks (OpenSSH, PKCS#8, RSA, PGP), also cut ones; key bodies without their BEGIN line; a file that is only a 32-byte base64 key (`cat wg.key`) | ✅ / 🔎 |
+| Passwords in URLs, `mysql -p…`, `sshpass -p`, `curl -u`, `--password`, `Authorization:` headers, `~/.netrc`, `~/.pgpass` | ✅ / 🔎 |
 | Values of `password=`, `*_TOKEN=`, `secret:`, `api_key=`, WireGuard `PrivateKey`/`PresharedKey`, kubeconfig `client-key-data` | ✅ / 🔎 |
 | Random-looking strings right after `key`, `token`, `session id`, … | ✅ |
 | Title, command lines, output, notes, attachment paths and diffs, before trimming | ✅ |
+| A token in the title is left out of the session id and folder name | ✅ |
 | Kept: git SHAs, UUIDs, checksums, image digests, base64 in build logs, hex dumps, addresses like `0x08000000`, long paths | ✅ / 🔎 |
+| Kept: `public key: …`, `kernel signing key: <hex>`, a UUID after `session id`, `password = getpass()` and other calls in code | ✅ |
 | `bbx: redacted N secrets (…)` on stderr and in the report's header | ✅ |
 
 ## Listing (`bbx list`)
@@ -145,6 +147,7 @@ and `bbx list` keep everything. Design and reasons: [ADR 006](decisions/006-reda
 | Unfinished sessions marked `unfinished` | ✅ |
 | Damaged sessions still listed, with `?` | ✅ |
 | Friendly message when there are no sessions | ✅ |
+| Control characters in titles, notes, names and commands are written out (`\e`, `\x07`) in `list`, `show` and `report.md`, so they can't drive the terminal | ✅ |
 
 ## Installation
 
@@ -178,12 +181,10 @@ and `bbx list` keep everything. Design and reasons: [ADR 006](decisions/006-reda
 - **Progress bars make output large:** a 12-minute `dnf upgrade` stored 4.4 MB
   in `output.raw`. The report trims it (ADR 004); `output.raw` itself has no cap
   yet (open question).
-- **Redaction misses secrets with no known format or name**: a key printed on
-  its own line (`cat wg.key`), `~/.pgpass` lines, Vault (`hvs.`) or Hugging Face
-  (`hf_`) tokens on their own. It also replaces some harmless values: a
-  `public key:` or `signing key:` followed by a hash, a UUID after `session id`,
-  `password = getpass()` in code. The session id keeps a token typed in the
-  title (lowercased, cut). Check the report before sharing.
+- **Redaction misses secrets with no known format or name**, such as a
+  password printed on its own line. It also replaces some harmless values:
+  `wg pubkey` output (a public key alone looks like `cat wg.key`), a value
+  after `password:` at the end of a line. Check the report before sharing.
 - **Ctrl-D at the prompt** records a phantom "never finished" copy of the last
   command (QA-01, open). `exit` doesn't.
 - **A bad line in the middle of `events.jsonl`** makes `bbx show` and

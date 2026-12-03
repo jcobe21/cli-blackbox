@@ -1,5 +1,7 @@
 //! Terminal rendering of recorded sessions.
 
+use std::borrow::Cow;
+use std::fmt::Write as _;
 use std::io::Write;
 
 use anyhow::Result;
@@ -83,7 +85,7 @@ fn row(session: &SessionDir, local: UtcOffset) -> Row {
                 // Still recording, or the recorder was killed.
                 None => "unfinished".into(),
             },
-            meta.title.clone(),
+            escape_controls(&meta.title).into_owned(),
         ),
         None => ("?".into(), "?".into(), "(meta.json unreadable)".into()),
     };
@@ -130,6 +132,44 @@ pub(crate) fn is_exit(cmd: &str) -> bool {
         cmd.strip_prefix(word)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
     })
+}
+
+/// `text` with its control characters written out (`\e` for ESC, `\n`,
+/// `\r`, `\x07` for the other C0 controls and DEL, `\u{9b}` for C1),
+/// so a title, note or file name can't move the cursor, ring the bell or
+/// change colours when it is printed. Tabs are kept as they are. For one-line
+/// fields: a line break is escaped too.
+pub(crate) fn escape_controls(text: &str) -> Cow<'_, str> {
+    escape(text, false)
+}
+
+/// [`escape_controls`] for texts that may span lines (a multi-line command
+/// or note): line breaks are kept.
+pub(crate) fn escape_controls_keep_lines(text: &str) -> Cow<'_, str> {
+    escape(text, true)
+}
+
+fn escape(text: &str, keep_lines: bool) -> Cow<'_, str> {
+    let unsafe_char = |c: char| c.is_control() && c != '\t' && !(keep_lines && c == '\n');
+    if !text.contains(unsafe_char) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    for c in text.chars() {
+        match c {
+            c if !unsafe_char(c) => out.push(c),
+            '\u{1b}' => out.push_str("\\e"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            c if (c as u32) < 0x80 => {
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c => {
+                let _ = write!(out, "\\u{{{:x}}}", c as u32);
+            }
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// Short human duration: `45s`, `12m 05s`, `3h 02m`.
@@ -197,6 +237,34 @@ mod tests {
         assert_eq!(count(vec![start("ls"), start("exit")]), 2);
         // Only the exact word, not commands that start with it.
         assert_eq!(count(vec![start("exiftool a.jpg"), end()]), 1);
+    }
+
+    #[test]
+    fn list_escapes_control_characters_in_titles() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = time::macros::datetime!(2026-10-19 09:05:07 UTC);
+        let session = store::create_session_dir(dir.path(), "x", start).unwrap();
+        Meta {
+            schema_version: store::SCHEMA_VERSION,
+            title: "evil \x1b]0;owned\x07\x1b[2J title\nnext".into(),
+            host: "h".into(),
+            user: "user".into(),
+            shell: "/bin/bash".into(),
+            cwd: "/home/user".into(),
+            started_at: store::Timestamp::from_datetime(start),
+            ended_at: None,
+            track_files: false,
+        }
+        .write(&session.path)
+        .unwrap();
+        let mut out = Vec::new();
+        list(&mut out, &[session], UtcOffset::UTC).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.ends_with("evil \\e]0;owned\\x07\\e[2J title\\nnext\n"),
+            "{out:?}"
+        );
+        assert_eq!(out.lines().count(), 2, "{out:?}");
     }
 
     #[test]

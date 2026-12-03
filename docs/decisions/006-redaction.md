@@ -42,7 +42,7 @@ redacts every git SHA, UUID, checksum and base64 image in normal output.
 
   | Id | What |
   |---|---|
-  | `private-key` | `-----BEGIN … PRIVATE KEY-----` blocks (RSA, EC, OpenSSH, PKCS#8, PGP), multi-line; without END, to the end of the text; an END without its BEGIN takes the key lines above it |
+  | `private-key` | `-----BEGIN … PRIVATE KEY-----` blocks (RSA, EC, OpenSSH, PKCS#8, PGP), multi-line; without END, to the end of the text; an END without its BEGIN takes the key lines above it. Also, without any BEGIN/END line (2026-12-03): a key body whose base64 starts like a private key does (OpenSSH `b3BlbnNzaC1rZXktdjE`, PKCS#1/PKCS#8 RSA `MII…IBAAK`/`MII…IBADAN`, PKCS#8 EC and Ed25519, SEC1 EC) with the base64 lines after it, and a text that is only one 32-byte base64 key (`cat wg.key`, `wg genkey`) |
   | `aws-access-key` | `AKIA…`, `ASIA…` and the other key-id prefixes |
   | `aws-secret-key` | 40-character secrets next to `aws_secret_access_key` / `SecretAccessKey`, or after `aws configure`'s prompt |
   | `github-token` | `ghp_ gho_ ghs_ ghu_ ghr_`, `github_pat_` |
@@ -53,18 +53,23 @@ redacts every git SHA, UUID, checksum and base64 image in normal output.
   | `anthropic-key`, `openai-key` | `sk-ant-…`; `sk-…`, `sk-proj-…` |
   | `jwt` | `eyJ….eyJ….…` |
   | `npm-token` | `npm_…` |
+  | `vault-token` | HashiCorp Vault `hvs.…`, `hvb.…`, `hvr.…` (added 2026-12-03) |
+  | `huggingface-token` | `hf_` and 34 letters/digits, mixed case (added 2026-12-03) |
   | `url-password` | `scheme://user:PASS@host`: user and host are kept |
   | `auth-header` | `Authorization:` / `Proxy-Authorization:` values (`Bearer`, `Basic`, …), and `Bearer <token>` alone |
   | `cli-password` | `mysql -pX` (attached only: `-p db` prompts), `sshpass -p`, `docker/podman/helm login -p`, `redis-cli -a`, `curl -u user:X`, `--password X`, `--db-password=X`, `--token X`, `--api-key X`, `-passin pass:X` |
   | `password-assignment` | `password=`, `DB_PASSWORD=`, `passwd:`, `MYSQL_PASS=`, JSON/YAML `"password": "…"`; a bare `pass` only as `pass=x` (not a small number) or `"pass": "x"`, since test runners print `PASS: name` (2026-11-27) |
   | `netrc-password` | `password <value>` in `~/.netrc` after `machine <host>` or `default`, on one line or several (added 2026-11-27) |
+  | `pgpass-password` | the last field of a `~/.pgpass` line `host:port:db:user:password`: port digits or `*`, database and user start with a letter or are `*`, the password ends the line (added 2026-12-03) |
   | `secret-assignment` | `token=`, `FOO_TOKEN=`, `secret=`, `client_secret:`, `api_key=`, `X-Auth-Token:`, `<password>…</password>`, WireGuard's `PrivateKey`/`PresharedKey`, kubeconfig's `client-key-data` |
-  | `high-entropy` | a random-looking word (20+ characters, letters and digits, ≥ 3.5 bits/char, not made of words, not a path) right after `key`, `token`, `secret`, `session id`, `auth`, `cookie`, `salt`, … |
+  | `high-entropy` | a random-looking word (20+ characters, letters and digits, ≥ 3.5 bits/char, not made of words, not a path) right after `key`, `token`, `secret`, `session id`, `auth`, `cookie`, `salt`, …; not after `public key`/`publicKey`/`pub_key`, not hex after `signing key` (a certificate id in dmesg), not a UUID after `session id`/`sid` (2026-12-03) |
   | `email`, `ipv4` | only with `--redact-pii`; `127.*` and `0.0.0.0` are kept |
 
   Values that stand for a secret rather than being one are kept, because they
   show how the work was done: `$DB_PASS`, `${TOKEN}`, `$(cat f)`, `{{ x }}`,
-  `<placeholder>`, `****`, `null`/`true`/`yes`. `password:` prompts with nothing
+  `<placeholder>`, `****`, `null`/`true`/`yes`, and calls in code
+  (`password = getpass.getpass()`, `input(`, `read_password()?`; 2026-12-03).
+  `password:` prompts with nothing
   after them and messages like `passwd: password updated successfully` are kept.
 
 - **Where in the pipeline:** load → clean (escape codes removed) → **redact** →
@@ -90,10 +95,13 @@ redacts every git SHA, UUID, checksum and base64 image in normal output.
 - No change to the event schema or the session layout.
 - Known limits:
   - A secret with no known format and no telling name next to it (a password
-    printed on its own line, a key without its BEGIN/END lines) is not found.
-    The report's header line says so; check before sharing.
-  - The session id and folder path come from the title's slug and are shown as
-    they are (the title itself is redacted).
+    printed on its own line, an encrypted key body without its BEGIN line) is
+    not found. The report's header line says so; check before sharing.
+  - The session id and folder name come from the title's slug, made from the
+    title *after* redaction (2026-12-03): `bbx start "deploy ghp_…"` gives
+    `…-deploy-redacted-github-token`. `meta.json` keeps the title as typed.
+  - `wg pubkey` prints a public key alone, the same shape as `cat wg.key`: it
+    is redacted too.
   - An unquoted value with spaces (`password=a b`) loses only its first word.
   - False positives are possible: `password: word` at the end of a line, or a
     random-looking value after `key`. They cost a placeholder, not data.
