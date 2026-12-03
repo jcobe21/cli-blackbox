@@ -41,6 +41,9 @@ pub struct Session {
     pub entries: Vec<Entry>,
     /// Problems with the recording itself, in plain words.
     pub warnings: Vec<String>,
+    /// Damaged lines of `events.jsonl` that were left out (also among the
+    /// warnings), so `show` and `report` can say so on stderr too.
+    pub skipped_lines: Vec<usize>,
     /// Whether [`redact`] ran, so the report can say so.
     pub redaction: Redaction,
 }
@@ -117,8 +120,9 @@ impl Command {
     }
 }
 
-/// Builds `report.md` for a session and returns its path and what was
-/// redacted. `redactor` is `None` only on the user's explicit `--no-redact`.
+/// Builds `report.md` for a session and returns its path and the session as
+/// reported (with what was redacted, and the damaged lines that were
+/// skipped). `redactor` is `None` only on the user's explicit `--no-redact`.
 /// Rewritten on every run; written atomically so a reader never sees half a
 /// report. The session's own files are only read, never redacted: the
 /// recorder must not lose data (ADR 006).
@@ -126,7 +130,7 @@ pub fn write(
     session: &SessionDir,
     local: UtcOffset,
     redactor: Option<Redactor>,
-) -> Result<(PathBuf, Redaction)> {
+) -> Result<(PathBuf, Session)> {
     let mut loaded = load(session)?;
     if let Some(redactor) = redactor {
         redact(&mut loaded, redactor);
@@ -150,7 +154,7 @@ pub fn write(
     file.write_all(markdown.as_bytes())?;
     file.sync_all()?;
     fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
-    Ok((path, loaded.redaction))
+    Ok((path, loaded))
 }
 
 /// Replaces secrets in every text of a loaded session that the report
@@ -240,6 +244,9 @@ pub fn load_with(session: &SessionDir, lenient: bool) -> Result<Session> {
             "The last line of `events.jsonl` was cut off: the recorder stopped while writing it."
                 .to_string(),
         );
+    }
+    if let Some(summary) = store::bad_lines_summary(&read.bad_lines) {
+        warnings.push(summary);
     }
     if read.unknown > 0 {
         warnings.push(format!(
@@ -370,6 +377,7 @@ pub fn load_with(session: &SessionDir, lenient: bool) -> Result<Session> {
         meta,
         entries,
         warnings,
+        skipped_lines: read.bad_lines,
         redaction: Redaction::Off,
     })
 }

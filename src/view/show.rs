@@ -364,6 +364,7 @@ mod tests {
             },
             entries,
             warnings: Vec::new(),
+            skipped_lines: Vec::new(),
             redaction: crate::report::Redaction::Off,
         }
     }

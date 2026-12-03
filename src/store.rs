@@ -241,8 +241,8 @@ impl EventLog {
     /// running (see [`EventLog::create`]) and is refused. The next `seq`
     /// comes from the raw lines, including event types this version doesn't
     /// know. A cut-off last line (the recorder died mid-write) is refused:
-    /// appending after it would turn it into a broken line in the middle of
-    /// the file, which readers reject.
+    /// appending after it would glue the new event onto the broken line, and
+    /// readers would skip both.
     pub fn open_existing(path: &Path) -> Result<Self> {
         let mut file = OpenOptions::new()
             .read(true)
@@ -304,10 +304,45 @@ pub struct EventsRead {
     pub unknown: usize,
     /// True if the last line was cut off, i.e. the recorder died mid-write.
     pub truncated: bool,
+    /// Line numbers (from 1) of complete lines that are not a valid event:
+    /// damage from a disk error or a hand edit. They are skipped so the
+    /// rest of the session can still be shown (QA-07).
+    pub bad_lines: Vec<usize>,
+}
+
+/// One sentence about damaged lines of `events.jsonl` that were skipped
+/// ([`EventsRead::bad_lines`]), for a warning; `None` if there were none.
+/// Lists at most a few line numbers.
+pub fn bad_lines_summary(bad_lines: &[usize]) -> Option<String> {
+    const SHOWN: usize = 5;
+    let n = bad_lines.len();
+    if n == 0 {
+        return None;
+    }
+    let mut numbers: Vec<String> = bad_lines
+        .iter()
+        .take(SHOWN)
+        .map(ToString::to_string)
+        .collect();
+    if n > SHOWN {
+        numbers.push(format!("and {} more", n - SHOWN));
+    }
+    let (lines, were) = if n == 1 {
+        ("line", "was")
+    } else {
+        ("lines", "were")
+    };
+    Some(format!(
+        "{n} damaged {lines} of `{EVENTS_FILE}` {were} skipped ({lines} {}).",
+        numbers.join(", ")
+    ))
 }
 
 /// Reads a session's events following the compatibility rules of the schema:
 /// unknown event types are skipped and an incomplete last line is tolerated.
+/// A damaged line elsewhere is skipped too and listed in
+/// [`EventsRead::bad_lines`]: one bad line must not hide a whole session
+/// ("never lose data"). Only an unreadable file is an error.
 pub fn read_events(path: &Path) -> Result<EventsRead> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let mut read = EventsRead::default();
@@ -322,7 +357,7 @@ pub fn read_events(path: &Path) -> Result<EventsRead> {
             Err(_) if is_unknown_type(line) => read.unknown += 1,
             // No trailing newline: the writer died before finishing this line.
             Err(_) if is_last => read.truncated = true,
-            Err(err) => bail!("{}:{}: invalid event: {err}", path.display(), index + 1),
+            Err(_) => read.bad_lines.push(index + 1),
         }
     }
     Ok(read)
@@ -662,7 +697,10 @@ mod tests {
                 + "\n",
         )
         .unwrap();
-        assert!(read_events(&path).is_err());
+        // A damaged line like any other: skipped, not a panic.
+        let read = read_events(&path).unwrap();
+        assert_eq!(read.bad_lines, [2]);
+        assert_eq!(read.events.len(), 2);
         // The last instants there are are fine, and shown in UTC where the
         // local time would leave the calendar.
         let edge: Timestamp = serde_json::from_str(r#""9999-12-31T23:59:59Z""#).unwrap();
@@ -756,13 +794,51 @@ mod tests {
         assert!(read.truncated);
     }
 
+    /// QA-07: garbage, a known type with a field of the wrong type, or `{}`
+    /// in the middle are skipped and their line numbers kept; the events
+    /// around them are still read.
     #[test]
-    fn read_events_rejects_corruption_in_the_middle() {
+    fn read_events_skips_damaged_lines_in_the_middle() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(EVENTS_FILE);
-        fs::write(&path, "not json\n{}\n").unwrap();
-        let err = read_events(&path).unwrap_err().to_string();
-        assert!(err.contains(":1: invalid event"), "{err}");
+        let note = |seq: u32| {
+            format!(
+                r#"{{"schema_version":1,"seq":{seq},"ts":"2026-10-16T18:00:00.000000Z","type":"note","text":"n{seq}"}}"#
+            )
+        };
+        let lines = [
+            "not json".to_string(),
+            note(1),
+            "{}".into(),
+            String::new(),
+            r#"{"schema_version":1,"seq":"two","ts":"2026-10-16T18:00:00.000000Z","type":"note","text":"x"}"#.into(),
+            note(3),
+        ];
+        fs::write(&path, lines.join("\n") + "\n").unwrap();
+        let read = read_events(&path).unwrap();
+        let seqs: Vec<u64> = read.events.iter().map(|e| e.seq).collect();
+        assert_eq!(seqs, [1, 3]);
+        assert_eq!(read.bad_lines, [1, 3, 5], "the empty line 4 is not damage");
+        assert_eq!((read.unknown, read.truncated), (0, false));
+        assert_eq!(
+            bad_lines_summary(&read.bad_lines).unwrap(),
+            "3 damaged lines of `events.jsonl` were skipped (lines 1, 3, 5)."
+        );
+    }
+
+    #[test]
+    fn bad_lines_summary_is_one_short_sentence() {
+        assert_eq!(bad_lines_summary(&[]), None);
+        assert_eq!(
+            bad_lines_summary(&[3]).unwrap(),
+            "1 damaged line of `events.jsonl` was skipped (line 3)."
+        );
+        let many: Vec<usize> = (10..30).collect();
+        assert_eq!(
+            bad_lines_summary(&many).unwrap(),
+            "20 damaged lines of `events.jsonl` were skipped \
+             (lines 10, 11, 12, 13, 14, and 15 more)."
+        );
     }
 
     #[test]
