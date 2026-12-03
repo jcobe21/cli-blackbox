@@ -10,6 +10,8 @@
 
 pub mod clean;
 pub mod compact;
+pub mod llm;
+pub mod providers;
 pub mod template;
 
 use std::collections::HashMap;
