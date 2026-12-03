@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- macOS support (Apple silicon and Intel). Release archives for
+  `aarch64-apple-darwin` and `x86_64-apple-darwin`; CI runs clippy and the
+  tests on a macOS runner. Sessions are kept in
+  `~/Library/Application Support/cli-blackbox/sessions/` there. zsh is not
+  recorded yet: start with `SHELL=/bin/bash bbx start "…"`.
+
+### Fixed
+
+- Recording works with bash 3.2 (the one macOS ships) up to 5.0, not only
+  4.4 and newer: the command after a here-document, `exit 3` and the history
+  check no longer depend on bash 5.1 behaviour, an array `PROMPT_COMMAND` no
+  longer stops the recording before 5.1, and `--track-files` works without
+  `{var}` redirections or `read -t 0`.
+- Ctrl-D at the prompt no longer logs a phantom "never finished" command on
+  bash 3.2 to 4.2, nor with `set -T` on any version.
+- The session socket fits macOS's shorter limit for socket paths (104 bytes);
+  without `XDG_RUNTIME_DIR` it goes in a private folder in the temp dir.
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

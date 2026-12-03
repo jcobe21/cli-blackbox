@@ -174,11 +174,17 @@ fake HTTP server on 127.0.0.1: no test uses a network or a real API key.
 | Feature | Status |
 |---|---|
 | Single static binary (`x86_64-unknown-linux-musl`, 1.3 MB, no dependencies) | 🔎 |
-| Sessions in `~/.local/share/cli-blackbox/sessions/`, or `$BBX_DATA_DIR` | ✅ |
+| macOS (Apple silicon, Intel): builds and passes clippy for both; tests and release binaries on the CI macOS runner | 🔎 |
+| bash 3.2 to 5.x (macOS ships 3.2): recording tests pass on 3.2, 4.0, 4.1, 4.2, 4.4, 5.0, 5.1, 5.2 | ✅ |
+| Sessions in `~/.local/share/cli-blackbox/sessions/` (macOS: `~/Library/Application Support/cli-blackbox/sessions/`), or `$BBX_DATA_DIR` | ✅ |
 
 ## Known limitations
 
-- **bash only.** zsh is on the roadmap.
+- **bash only.** zsh is on the roadmap. On macOS, where zsh is the login
+  shell, start with `SHELL=/bin/bash bbx start "…"`.
+- **Old bash does less, with or without bbx:** before 4.0 a here-document is
+  recorded by its first line only (bash keeps no more in history); before 5.1
+  only the first element of an array `PROMPT_COMMAND` runs.
 - **Hidden pipelines:** a command hidden from history (starts with a space) is
   recorded from `$BASH_COMMAND`, which may show only its first part.
 - **Function definitions and subshells** get the right exit code, but their output
@@ -206,8 +212,9 @@ fake HTTP server on 127.0.0.1: no test uses a network or a real API key.
   `wg pubkey` output (a public key alone looks like `cat wg.key`), a value
   after `password:` at the end of a line. Check the report before sharing.
 - **Ctrl-D at the prompt** still records a phantom "never finished" copy of the
-  last command after `shopt -u promptvars`, or on bash older than 4.4: the fix
-  (QA-01) relies on `PS0` being expanded (ADR 002).
+  last command after `shopt -u promptvars`, or on bash 4.3: the fix (QA-01)
+  relies on `PS0` being expanded (ADR 002), and before 4.4 on what
+  `$BASH_COMMAND` holds in a trap, which works up to bash 4.2 only.
 - **A damaged line in the middle of `events.jsonl`** is skipped with a warning
   by `show` and `report` (QA-07); what it held (a command, a note) is missing
   from the timeline.

@@ -4,8 +4,9 @@
 > public contract: changes must be additive or come with a migration.
 
 Sessions live in `~/.local/share/cli-blackbox/sessions/` (more precisely
-`$XDG_DATA_HOME/cli-blackbox/sessions/`). Setting `BBX_DATA_DIR` replaces
-`~/.local/share/cli-blackbox` with another directory.
+`$XDG_DATA_HOME/cli-blackbox/sessions/`; on macOS
+`~/Library/Application Support/cli-blackbox/sessions/`). Setting `BBX_DATA_DIR`
+replaces `~/.local/share/cli-blackbox` with another directory.
 
 ```
 sessions/<YYYYMMDD-HHMMSS>-<slug>/
