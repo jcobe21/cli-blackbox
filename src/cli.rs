@@ -173,13 +173,15 @@ warnings, and its end; the full output stays in output.raw.
 The report is made on this machine, without an LLM.
 
 Secrets are redacted: tokens and keys in known formats (GitHub, GitLab,
-Slack, Stripe, Google, AWS, OpenAI, Anthropic, npm, JWTs, private key
-blocks), passwords in URLs, command lines (mysql -p..., sshpass -p,
---password ...) and ~/.netrc, values of password=, token=, secret=,
-api_key=, Authorization: headers and the like, and random-looking
-strings right after a word like key or token. Each is replaced with
-[REDACTED:<rule>], and the report says how many were replaced by which
-rule. Emails, IP addresses, host names, git hashes and UUIDs are kept.
+Slack, Stripe, Google, AWS, OpenAI, Anthropic, npm, Vault, Hugging Face,
+JWTs, private keys with or without their BEGIN line), passwords in URLs,
+command lines (mysql -p..., sshpass -p, --password ...), ~/.netrc and
+~/.pgpass, values of password=, token=, secret=, api_key=,
+Authorization: headers and the like, and random-looking strings right
+after a word like key or token (not after public key). Each is replaced
+with [REDACTED:<rule>], and the report says how many were replaced by
+which rule. Emails, IP addresses, host names, git hashes and UUIDs are
+kept (a UUID right after token or key is not).
 The rules can miss a secret with no known format or name: check the
 report before sharing.
 
