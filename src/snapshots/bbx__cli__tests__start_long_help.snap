@@ -1,13 +1,13 @@
 ---
 source: src/cli.rs
-assertion_line: 191
 expression: "help(&[\"bbx\", \"start\", \"--help\"])"
 ---
-Start a recorded bash session.
+Start a recorded bash or zsh session.
 
-bbx opens your usual bash (your ~/.bashrc, prompt and aliases) and records
-every command: what you typed, the folder, start and end time, exit code
-and the output exactly as you saw it. Type `exit` or press Ctrl-D to stop.
+bbx opens your usual shell, $SHELL (bash or zsh, with your ~/.bashrc or
+~/.zshrc, prompt, plugins and aliases), and records every command: what
+you typed, the folder, start and end time, exit code and the output
+exactly as you saw it. Type `exit` or press Ctrl-D to stop.
 If the terminal or SSH connection drops, what was recorded is kept.
 
 Your keystrokes are not recorded, so passwords typed at a hidden prompt

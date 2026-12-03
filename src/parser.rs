@@ -10,7 +10,8 @@ use anyhow::Result;
 
 use crate::store::{EventKind, EventLog, FileChange, OutputRange, Timestamp};
 
-/// OSC number used by our hooks. Must match `assets/hooks/bash.sh`.
+/// OSC number used by our hooks. Must match `assets/hooks/bash.sh` and
+/// `assets/hooks/zsh.sh`.
 const OSC_NUMBER: &str = "6973";
 const BEL: u8 = 0x07;
 const ESC: u8 = 0x1b;
@@ -200,6 +201,11 @@ struct OpenCommand {
     offset: u64,
 }
 
+/// How much of a running command's latest output the [`Tracker`] keeps to
+/// find zsh's PROMPT_SP at its end: the mark, a line of spaces and two
+/// carriage returns, so a little more than the widest terminal.
+const TAIL_CAP: usize = 4096;
+
 /// Turns pieces into events. Owns the running byte offset into `output.raw`,
 /// so the caller must report every output byte it stores via
 /// [`Tracker::output`].
@@ -207,6 +213,11 @@ struct OpenCommand {
 pub struct Tracker {
     offset: u64,
     open: Option<OpenCommand>,
+    /// Leave zsh's PROMPT_SP out of command output (see [`prompt_sp_start`]).
+    zsh: bool,
+    /// The last output bytes of the open command, at most [`TAIL_CAP`]
+    /// (only kept for zsh).
+    tail: Vec<u8>,
 }
 
 impl Tracker {
@@ -214,9 +225,24 @@ impl Tracker {
         Self::default()
     }
 
-    /// Records that `len` bytes were appended to `output.raw`.
-    pub fn output(&mut self, len: usize) {
-        self.offset += len as u64;
+    /// A tracker for zsh, which prints part of its prompt before our end
+    /// marker; that part is left out of each command's output range.
+    pub fn for_zsh() -> Self {
+        Self {
+            zsh: true,
+            ..Self::default()
+        }
+    }
+
+    /// Records that `bytes` were appended to `output.raw`.
+    pub fn output(&mut self, bytes: &[u8]) {
+        self.offset += bytes.len() as u64;
+        if self.zsh && self.open.is_some() {
+            let keep = bytes.len().min(TAIL_CAP);
+            let excess = (self.tail.len() + keep).saturating_sub(TAIL_CAP);
+            self.tail.drain(..excess);
+            self.tail.extend_from_slice(&bytes[bytes.len() - keep..]);
+        }
     }
 
     /// `seq` of the `command_start` whose command is still running.
@@ -255,6 +281,7 @@ impl Tracker {
                         output_offset: self.offset,
                     },
                 )?;
+                self.tail.clear();
                 self.open = Some(OpenCommand {
                     seq,
                     cmd,
@@ -265,6 +292,9 @@ impl Tracker {
             }
             Marker::CommandEnd { exit_code } => match self.open.take() {
                 Some(open) => {
+                    let prompt_sp = prompt_sp_start(&self.tail)
+                        .map_or(0, |start| (self.tail.len() - start) as u64);
+                    self.tail.clear();
                     log.append_at(
                         now,
                         EventKind::Command {
@@ -276,7 +306,7 @@ impl Tracker {
                             exit_code,
                             output: OutputRange {
                                 offset: open.offset,
-                                len: self.offset - open.offset,
+                                len: self.offset - open.offset - prompt_sp,
                             },
                             files,
                         },
@@ -312,6 +342,71 @@ impl Tracker {
         )?;
         Ok(())
     }
+}
+
+/// Where zsh's PROMPT_SP starts in `tail`, the end of a command's output.
+///
+/// With PROMPT_SP (on by default) zsh prints, after every command and
+/// before any precmd hook (so before our end marker): PROMPT_EOL_MARK (`%`
+/// in bold reverse by default), spaces up to the right margin, `\r`, as
+/// many spaces as the mark is wide, and `\r`. On a terminal that erases the
+/// mark again unless the output didn't end with a newline; then the spaces
+/// wrap and the mark stays to show it. It is part of the prompt, not of
+/// the command's output, so it is left out of the output range. `None` if
+/// `tail` doesn't end like that (PROMPT_SP off, or something else printed
+/// after it, such as a job notice).
+fn prompt_sp_start(tail: &[u8]) -> Option<usize> {
+    let spaces = |bytes: &[u8]| bytes.iter().rev().take_while(|&&b| b == b' ').count();
+    let rest = tail.strip_suffix(b"\r")?;
+    let mark_width = spaces(rest);
+    let rest = rest[..rest.len() - mark_width].strip_suffix(b"\r")?;
+    let padding = spaces(rest);
+    if padding == 0 {
+        return None;
+    }
+    // Walk back over the mark: `mark_width` characters and the escape
+    // sequences (colours) in and before them. Anything else (a line end,
+    // an OSC) means this isn't PROMPT_SP; leave the output as it is.
+    let mut start = rest.len() - padding;
+    let mut seen = 0;
+    while start > 0 {
+        if let Some(len) = csi_ending_at(&tail[..start]) {
+            start -= len;
+        } else if seen < mark_width {
+            start -= char_ending_at(&tail[..start])?;
+            seen += 1;
+        } else {
+            break;
+        }
+    }
+    (seen == mark_width).then_some(start)
+}
+
+/// Length of the CSI sequence (`ESC [ params final`) that `bytes` ends
+/// with, if any.
+fn csi_ending_at(bytes: &[u8]) -> Option<usize> {
+    let (&last, rest) = bytes.split_last()?;
+    if !(0x40..=0x7e).contains(&last) {
+        return None;
+    }
+    let params = rest
+        .iter()
+        .rev()
+        .take_while(|b| (0x20..=0x3f).contains(*b))
+        .count();
+    rest[..rest.len() - params]
+        .ends_with(&[ESC, b'['])
+        .then_some(params + 3)
+}
+
+/// Length of the printable character that `bytes` ends with (UTF-8), if it
+/// ends with one.
+fn char_ending_at(bytes: &[u8]) -> Option<usize> {
+    let from = bytes.len().saturating_sub(4);
+    (1..=bytes.len() - from).find(|&len| {
+        std::str::from_utf8(&bytes[bytes.len() - len..])
+            .is_ok_and(|s| s.chars().all(|c| !c.is_control()))
+    })
 }
 
 #[cfg(test)]
@@ -441,10 +536,13 @@ mod tests {
     /// Runs a stream through scanner + tracker the way the recorder does,
     /// with a fake clock ticking one second per piece.
     fn record(stream: &[u8]) -> String {
+        record_with(Tracker::new(), stream)
+    }
+
+    fn record_with(mut tracker: Tracker, stream: &[u8]) -> String {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(EVENTS_FILE);
         let mut log = EventLog::create(&path).unwrap();
-        let mut tracker = Tracker::new();
         let mut pieces = Vec::new();
         let mut scanner = MarkerScanner::new(NONCE);
         scanner.feed(stream, &mut pieces);
@@ -454,7 +552,7 @@ mod tests {
             now += time::Duration::SECOND;
             let ts = Timestamp::from_datetime(now);
             match piece {
-                Piece::Output(bytes) => tracker.output(bytes.len()),
+                Piece::Output(bytes) => tracker.output(&bytes),
                 Piece::Marker(m) => tracker.marker(m, ts, Vec::new(), &mut log).unwrap(),
                 Piece::Error { detail, raw } => tracker.error(detail, &raw, ts, &mut log).unwrap(),
             }
@@ -472,6 +570,66 @@ mod tests {
         stream.extend(marker("C;sleep 100;/src")); // still running when the stream ends
         stream.extend(b"^C");
         insta::assert_snapshot!(record(&stream));
+    }
+
+    /// zsh 5.9's PROMPT_SP on a 30-column terminal, as recorded on
+    /// 2026-12-03: the default mark, 29 spaces, `\r`, 1 space, `\r`.
+    fn prompt_sp() -> Vec<u8> {
+        let mut sp = b"\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m".to_vec();
+        sp.extend([b' '; 29]);
+        sp.extend(b"\r \r");
+        sp
+    }
+
+    #[test]
+    fn finds_zshs_prompt_sp_at_the_end_of_output() {
+        let with = |output: &[u8], sp: &[u8]| [output, sp].concat();
+        // After a line end, after text without one, after nothing.
+        for output in [&b"x\r\n"[..], b"abc", b"", b"\x1b[31mred\x1b[0m\r\n"] {
+            let tail = with(output, &prompt_sp());
+            assert_eq!(prompt_sp_start(&tail), Some(output.len()), "{output:?}");
+        }
+        // Other marks: plain, wide and multi-byte, empty.
+        let cases: [(&[u8], &[u8]); 3] = [
+            (b"<<", b"   \r  \r"),
+            ("⏎".as_bytes(), b"  \r \r"),
+            (b"", b"     \r\r"),
+        ];
+        for (mark, rest) in cases {
+            let tail = with(b"out\r\n", &[mark, rest].concat());
+            assert_eq!(prompt_sp_start(&tail), Some(5), "{mark:?}");
+        }
+        // Not PROMPT_SP: plain output, progress cleared with spaces, a line
+        // end where the mark should be, something printed after it.
+        for tail in [
+            &b"x\r\n"[..],
+            b"",
+            b"100%\r    \r",
+            b"\r\n          \r \r",
+            &with(&prompt_sp(), b"[1]  + done  sleep 1\r\n"),
+        ] {
+            assert_eq!(prompt_sp_start(tail), None, "{tail:?}");
+        }
+    }
+
+    #[test]
+    fn zsh_tracker_leaves_prompt_sp_out_of_the_output_range() {
+        let mut stream = b"$ ".to_vec(); // offsets 0..2
+        stream.extend(marker("C;printf abc;/src"));
+        stream.extend(b"abc"); // offsets 2..5
+        stream.extend(prompt_sp());
+        stream.extend(marker("D;0"));
+        stream.extend(b"$ ");
+        stream.extend(marker("C;true;/src"));
+        stream.extend(prompt_sp()); // no output at all
+        stream.extend(marker("D;0"));
+        let zsh = record_with(Tracker::for_zsh(), &stream);
+        insta::assert_snapshot!(zsh);
+        // bash has no PROMPT_SP: the same bytes are output.
+        let bash = record(&stream);
+        let len = 3 + prompt_sp().len();
+        let range = format!(r#""output":{{"offset":2,"len":{len}}}"#);
+        assert!(bash.contains(&range), "{bash}");
     }
 
     #[test]
@@ -494,7 +652,8 @@ mod prop_tests {
     const NONCE: &str = "0123abcd";
     const PREFIX: &[u8] = b"\x1b]6973;0123abcd;";
 
-    /// Rust twin of `__bbx_escape` in assets/hooks/bash.sh (C locale: bytes).
+    /// Rust twin of `__bbx_escape` in assets/hooks/bash.sh and zsh.sh (C
+    /// locale: bytes).
     fn escape_field(bytes: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         for &b in bytes {
@@ -665,12 +824,30 @@ mod prop_tests {
     /// The real bash function and the Rust decoder agree. Skipped without bash.
     #[test]
     fn bash_escape_function_matches_the_decoder() {
+        escape_function_matches_the_decoder(
+            &["bash", "-c"],
+            include_str!("../assets/hooks/bash.sh"),
+        );
+    }
+
+    /// The real zsh function and the Rust decoder agree, whatever the
+    /// locale (it works on bytes). Skipped without zsh.
+    #[test]
+    fn zsh_escape_function_matches_the_decoder() {
+        escape_function_matches_the_decoder(
+            &["zsh", "-f", "-c"],
+            include_str!("../assets/hooks/zsh.sh"),
+        );
+    }
+
+    /// Runs `__bbx_escape` from `script` with `shell` on random bytes.
+    fn escape_function_matches_the_decoder(shell: &[&str], script: &str) {
         use std::os::unix::ffi::OsStrExt;
         use std::process::Command;
-        if Command::new("bash").arg("--version").output().is_err() {
+        if Command::new(shell[0]).arg("--version").output().is_err() {
+            eprintln!("note: {} is not installed; escape test skipped", shell[0]);
             return;
         }
-        let script = include_str!("../assets/hooks/bash.sh");
         let start = script.find("__bbx_escape() {").unwrap();
         let end = start + script[start..].find("\n}\n").unwrap() + 3;
         let program = format!(
@@ -681,9 +858,11 @@ mod prop_tests {
         // No NUL: argv can't carry it.
         let strat = prop::collection::vec(1u8..=255, 0..24);
         let result = runner.run(&strat, |value| {
-            let out = Command::new("bash")
-                .args(["-c", &program, "bash"])
+            let out = Command::new(shell[0])
+                .args(&shell[1..])
+                .args([program.as_str(), shell[0]])
                 .arg(std::ffi::OsStr::from_bytes(&value))
+                .env("LC_ALL", "en_US.UTF-8")
                 .output()
                 .unwrap();
             prop_assert_eq!(&out.stdout, &escape_field(&value));
@@ -729,7 +908,7 @@ mod prop_tests {
                 let ts = Timestamp::from_datetime(now);
                 match op {
                     Op::Output(n) => {
-                        tracker.output(n);
+                        tracker.output(&vec![b' '; n]);
                         total += n as u64;
                     }
                     Op::Start(cmd) => tracker
