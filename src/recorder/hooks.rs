@@ -15,8 +15,7 @@ const BASH_HOOKS: &str = include_str!("../../assets/hooks/bash.sh");
 /// from being mistaken for real markers.
 pub fn new_nonce() -> Result<String> {
     let mut bytes = [0u8; 8];
-    rustix::rand::getrandom(&mut bytes[..], rustix::rand::GetRandomFlags::empty())
-        .context("reading random bytes")?;
+    crate::sys::random_bytes(&mut bytes).context("reading random bytes")?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -57,12 +56,7 @@ impl RcFile {
     fn create_bash_in(dir: &Path, nonce: &str, track_files: bool) -> Result<Self> {
         let ack = if track_files {
             let ack = dir.join(format!("bbx-{nonce}.ack"));
-            rustix::fs::mkfifoat(
-                rustix::fs::CWD,
-                &ack,
-                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-            )
-            .with_context(|| format!("creating {}", ack.display()))?;
+            crate::sys::make_fifo(&ack).with_context(|| format!("creating {}", ack.display()))?;
             Some(ack)
         } else {
             None
