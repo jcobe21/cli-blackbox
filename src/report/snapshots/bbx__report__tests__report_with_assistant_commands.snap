@@ -1,0 +1,142 @@
+---
+source: src/report/mod.rs
+expression: report
+---
+# CI fails
+
+- **When:** 2026-10-21 14:00:00 → 14:07:01 (UTC+00:00), 7m 01s
+- **Where:** user@lab-pc · /bin/bash · started in `/home/user/fpga`
+- **Session:** `20261021-140000-ci-fails` · file tracking off
+
+> **Redacted:** 2 secrets (1 github-token, 1 password-assignment) replaced with `[REDACTED:<rule>]`. Emails, IP addresses and host names are kept. The rules can miss a secret with no known format or name, so check before sharing. The files in the session folder are not redacted.
+
+## Summary
+
+- 8 commands: 3 ok, 3 failed, 1 never finished.
+- 6 of them were run by an AI assistant (Claude Code), imported from its transcript and marked **AI**.
+- File tracking was off: edits made with commands aren't recorded (`bbx start --track-files` records them).
+- 1 note.
+
+## Timeline
+
+| # | Time | Took | Result | Command |
+|--:|---|--:|---|---|
+| 1 | 14:01:00 | 5.0s | exit 2 | `make test` |
+|  | 14:02:00 |  | note | asked the assistant to look at the testbench |
+| 2 | 14:02:30 | 10.0s | exit 2 | **AI** `make test 2>&1 \| tail -2` |
+| 3 | 14:03:00 | 2.0s | exit 1 | **AI** `export GH_TOKEN=[REDACTED:github-token] && gh run list` |
+| 4 | 14:04:00 | 1.0s | ok | **AI** `sed -i '41a\  signal clk : std_logic;' tb.vhd` |
+| 5 | 14:05:00 | 30.0s | ok | **AI** `make test` |
+| 6 | 14:05:40 | 1.0s | in background | **AI** `make sim-long` |
+| 7 | 14:06:00 | 1.0s | ok | `git diff` |
+| 8 | 14:06:30 |  | never finished | **AI** `ls build` |
+
+## Commands
+
+### 1. `make test`
+
+14:01:00 · 5.0s · exit 2 · in `/home/user/fpga`
+
+```text
+tb.vhd:42: error: 'clk' is not declared
+make: *** [test] Error 2
+```
+
+### 2. `make test 2>&1 | tail -2` (AI)
+
+14:02:30 · 10.0s · exit 2 · run by Claude Code: Reproduce the failure
+
+```text
+tb.vhd:42: error: 'clk' is not declared
+make: *** [test] Error 2
+```
+
+### 3. `export GH_TOKEN=[REDACTED:github-token] && gh run list` (AI)
+
+14:03:00 · 2.0s · exit 1 · run by Claude Code: Check the CI runs
+
+```text
+DB_PASSWORD=[REDACTED:password-assignment]
+error: HTTP 401
+```
+
+### 4. `sed -i '41a\  signal clk : std_logic;' tb.vhd` (AI)
+
+14:04:00 · 1.0s · ok · run by Claude Code: Declare clk in the testbench
+
+No output.
+
+### 5. `make test` (AI)
+
+14:05:00 · 30.0s · ok · run by Claude Code: Run the tests again
+
+```text
+all 12 tests passed
+```
+
+### 6. `make sim-long` (AI)
+
+14:05:40 · 1.0s · in background · run by Claude Code
+
+```text
+Command running in background with ID: b1
+```
+
+### 7. `git diff`
+
+14:06:00 · 1.0s · ok
+
+```text
++  signal clk : std_logic;
+```
+
+### 8. `ls build` (AI)
+
+14:06:30 · never finished · run by Claude Code
+
+No output.
+
+## What failed
+
+- **#1** `make test`: exit 2. Tried again in **#2** (**AI** `make test 2>&1 | tail -2`): it ended with exit 2.
+
+  ```text
+  tb.vhd:42: error: 'clk' is not declared
+  make: *** [test] Error 2
+  ```
+
+- **#2** **AI** `make test 2>&1 | tail -2`: exit 2. Tried again in **#5** (**AI** `make test`): it worked.
+
+  ```text
+  tb.vhd:42: error: 'clk' is not declared
+  make: *** [test] Error 2
+  ```
+
+- **#3** **AI** `export GH_TOKEN=[REDACTED:github-token] && gh run list`: exit 1. `export` was not run again.
+
+  ```text
+  DB_PASSWORD=[REDACTED:password-assignment]
+  error: HTTP 401
+  ```
+
+## How to reproduce
+
+The commands that succeeded, in order. Failed attempts and commands that only look at things (`ls`, `cat`, …) are left out.
+
+```bash
+# run by the AI assistant (Claude Code):
+cd /home/user/fpga
+sed -i '41a\  signal clk : std_logic;' tb.vhd
+make test
+# run by the user:
+git diff
+```
+
+## Open questions
+
+- **#6** **AI** `make sim-long` was left running in the background: its result is not in the session.
+- **#8** **AI** `ls build` has no result in the assistant's transcript: was it still running when it was imported?
+
+---
+
+*Written by bbx 0.1.0 from the recorded session, without an LLM. Full output: `output.raw` in the session folder.*

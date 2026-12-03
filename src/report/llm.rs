@@ -947,6 +947,16 @@ fn block(c: &Command, tier: u8, local: UtcOffset, sanitize: &dyn Fn(&str) -> Str
         facts.push(format!("took {took}"));
     }
     facts.push(format!("in {}", sanitize(&c.cwd)));
+    if let Some(a) = c.assistant() {
+        facts.push(match &a.description {
+            Some(why) => format!(
+                "run by the AI assistant ({}), to: {}",
+                sanitize(&a.name),
+                sanitize(why.trim())
+            ),
+            None => format!("run by the AI assistant ({})", sanitize(&a.name)),
+        });
+    }
     let mut head = facts.join(" · ");
     head.push('\n');
     let cmd = sanitize(c.cmd.trim_end());
@@ -1048,6 +1058,9 @@ fn took(c: &Command) -> Option<String> {
 }
 
 fn result(c: &Command) -> String {
+    if c.background() {
+        return "left running in the background (result unknown)".into();
+    }
     match (c.finished(), c.exit_code) {
         (false, _) => "never finished".into(),
         (true, Some(0)) => "ok".into(),
@@ -1118,6 +1131,7 @@ mod tests {
             output: CleanOutput::default(),
             files: Vec::new(),
             diff: None,
+            by: crate::report::By::User,
         }
     }
 
@@ -1211,6 +1225,49 @@ mod tests {
         let built = build_prompt(&sample(), offset(), 60_000, &keep);
         assert!(!built.trimmed);
         insta::assert_snapshot!(built.prompt.render());
+    }
+
+    /// A command an assistant ran says so, with what it was for, and the
+    /// description goes through the sanitizer like everything else.
+    #[test]
+    fn assistant_commands_are_labelled_in_the_prompt() {
+        let mut session = sample();
+        let mut bg = command(9, "make sim-long", 900, Some(901), 0);
+        bg.exit_code = None;
+        bg.by = crate::report::By::Assistant(crate::report::Assistant {
+            name: "Claude Code".into(),
+            description: None,
+            background: true,
+        });
+        for entry in &mut session.entries {
+            if let Entry::Command(c) = entry {
+                if c.number == 1 {
+                    c.by = crate::report::By::Assistant(crate::report::Assistant {
+                        name: "Claude Code".into(),
+                        description: Some("Run the simulation SECRET".into()),
+                        background: false,
+                    });
+                }
+            }
+        }
+        session.entries.push(Entry::Command(bg));
+        let hide = |text: &str| text.replace("SECRET", "[REDACTED]");
+        let built = build_prompt(&session, offset(), 60_000, &hide);
+        let user = &built.prompt.user;
+        assert!(
+            user.contains(
+                "run by the AI assistant (Claude Code), to: Run the simulation [REDACTED]\n"
+            ),
+            "{user}"
+        );
+        assert!(!user.contains("SECRET"));
+        assert!(
+            user.contains(
+                "#9 · 16:03:40 · left running in the background (result unknown) · took 1.0s · \
+                 in /home/dev/fpga · run by the AI assistant (Claude Code)\n"
+            ),
+            "{user}"
+        );
     }
 
     /// Every piece of session text must go through the sanitizer: with one
