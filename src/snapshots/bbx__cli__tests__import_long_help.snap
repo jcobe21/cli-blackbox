@@ -1,0 +1,24 @@
+---
+source: src/cli.rs
+expression: "help(&[\"bbx\", \"import\", \"--help\"])"
+---
+Add the commands an AI assistant ran to a recorded session.
+
+While you work in a recorded shell, an AI coding assistant may run
+commands of its own. `bbx import` reads them from the assistant's
+transcript and adds them to a finished session, so `bbx show` and
+`bbx report` cover what both of you ran, in order, with the assistant's
+commands marked AI.
+
+Assistants:
+  claude-code   Claude Code (transcripts in ~/.claude/projects/)
+
+Usage: bbx import <COMMAND>
+
+Commands:
+  claude-code  Shell commands from a Claude Code transcript
+  help         Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')

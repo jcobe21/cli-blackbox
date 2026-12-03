@@ -114,6 +114,27 @@ so recording problems show up in the timeline.
 | `detail` | string | What went wrong.                                |
 | `raw`    | string | Offending marker bytes (lossy UTF-8, truncated). |
 
+### `assistant_command`
+A shell command an AI coding assistant ran, imported from its transcript with
+`bbx import` ([ADR 008](decisions/008-assistant-command-import.md), added
+2026-12-04). Written after `session_end`, like a late note; readers place it in
+the timeline by `started_at`. Its output never went through the recorded
+terminal, so it is inline (`output_text`), not a range of `output.raw`.
+
+| Field            | Type            | Meaning                                                  |
+|------------------|-----------------|----------------------------------------------------------|
+| `source`         | string          | Which assistant's transcript it came from: `claude-code`. |
+| `source_session` | string          | The assistant's own session id (may be empty).           |
+| `source_id`      | string          | The assistant's id for the call; a second import skips ids already in the session. |
+| `cmd`            | string          | Command line as the assistant gave it.                   |
+| `description`    | string          | Optional. What the assistant said the command was for.   |
+| `cwd`            | string          | Working directory of the assistant at the time (`?` if the transcript doesn't say). |
+| `started_at`     | string          | RFC 3339 UTC. When the assistant asked to run it (includes any wait for the user's approval). |
+| `ended_at`       | string \| null  | When the result came back; `null` if the transcript has none. |
+| `exit_code`      | integer \| null | `0`, or the status the transcript reports for a failure; `null` if unknown (background, interrupted, no result). |
+| `background`     | boolean         | Optional, `true` only: left running in the background, so its result is unknown. |
+| `output_text`    | string          | What the assistant got back, as text, at most 64 KiB (longer output keeps its first and last lines with a `[… N KiB of output not imported …]` line between). Not redacted on disk. |
+
 ## Example
 
 ```jsonl
@@ -137,6 +158,9 @@ so recording problems show up in the timeline.
 
 - 2026-11-26: `note` and `attachment` events can follow `session_end` (added later
   with `--session`, ADR 005). No field changed; `schema_version` stays `1`.
+- 2026-12-04: new event type `assistant_command` (`bbx import`, ADR 008).
+  Additive: `schema_version` stays `1`; bbx 0.1.0 skips it with its "written by
+  a newer bbx" warning.
 
 ## Possible additions
 

@@ -147,7 +147,7 @@ fn send(socket: &Path, request: &Request, timeout: Duration) -> Result<u64> {
 /// The session `id` names, if notes can be added to it from outside: it
 /// must not be recording any more. A session without `session_end` whose
 /// socket nobody answers on was killed; adding to it is fine.
-fn finished_session(id: &str) -> Result<SessionDir> {
+pub(crate) fn finished_session(id: &str) -> Result<SessionDir> {
     let session = store::find_session(&store::sessions_dir(&store::data_dir()?), id)?;
     let read = store::read_events(&session.path.join(EVENTS_FILE))?;
     let ended = read

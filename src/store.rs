@@ -152,6 +152,39 @@ pub enum EventKind {
         detail: String,
         raw: String,
     },
+    /// A shell command an AI assistant ran, imported from its transcript
+    /// with `bbx import` (ADR 008). Boxed: it is rare, and its many fields
+    /// would make every event bigger.
+    AssistantCommand(Box<AssistantCommand>),
+}
+
+/// The fields of an `assistant_command` event. It never went through bbx's
+/// terminal, so its output is kept here instead of in `output.raw`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AssistantCommand {
+    /// Which assistant's transcript it came from (`claude-code`).
+    pub source: String,
+    /// The assistant's own session id.
+    pub source_session: String,
+    /// The assistant's id for this call; importing it again skips it.
+    pub source_id: String,
+    pub cmd: String,
+    /// What the assistant said the command was for, if it said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub cwd: String,
+    pub started_at: Timestamp,
+    /// `None` if the transcript holds no result for it.
+    pub ended_at: Option<Timestamp>,
+    /// `None` if the transcript doesn't say (background, interrupted,
+    /// no result).
+    pub exit_code: Option<i32>,
+    /// Left running in the background, so its exit status is unknown.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background: bool,
+    /// What the assistant got back, capped at
+    /// `import::MAX_OUTPUT_BYTES`.
+    pub output_text: String,
 }
 
 /// A file that a command changed. Nothing from the file is stored here; its
@@ -204,6 +237,7 @@ const KNOWN_TYPES: &[&str] = &[
     "attachment",
     "session_end",
     "marker_error",
+    "assistant_command",
 ];
 
 /// Writer for `events.jsonl`. Each event is written with a single `write`
@@ -1351,6 +1385,32 @@ mod prop_tests {
             prop::option::of(any::<i32>())
                 .prop_map(|exit_code| EventKind::SessionEnd { exit_code }),
             (text(), text()).prop_map(|(detail, raw)| EventKind::MarkerError { detail, raw }),
+            (
+                (text(), text(), text(), text(), prop::option::of(text())),
+                (text(), timestamp(), prop::option::of(timestamp())),
+                (prop::option::of(any::<i32>()), any::<bool>(), text()),
+            )
+                .prop_map(
+                    |(
+                        (source, source_session, source_id, cmd, description),
+                        (cwd, started_at, ended_at),
+                        (exit_code, background, output_text),
+                    )| EventKind::AssistantCommand(Box::new(
+                        AssistantCommand {
+                            source,
+                            source_session,
+                            source_id,
+                            cmd,
+                            description,
+                            cwd,
+                            started_at,
+                            ended_at,
+                            exit_code,
+                            background,
+                            output_text,
+                        }
+                    ))
+                ),
         ]
     }
 

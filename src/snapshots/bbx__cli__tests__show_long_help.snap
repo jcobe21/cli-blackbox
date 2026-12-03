@@ -14,6 +14,9 @@ Status:
   ✗ N    failed with exit status N
   ⚡      interrupted with Ctrl-C
   …      never finished (still running, or the recording was cut off)
+  bg     left running in the background by an AI assistant
+
+Commands an AI assistant ran, added with `bbx import`, are marked AI.
 
 Works on sessions that are still recording or were cut off.
 Colour is used only when writing to a terminal and NO_COLOR is not set.

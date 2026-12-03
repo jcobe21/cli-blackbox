@@ -12,6 +12,7 @@ macro_rules! say {
 mod annotate;
 mod cli;
 mod files;
+mod import;
 mod ipc;
 mod parser;
 mod recorder;
@@ -119,6 +120,22 @@ fn main() -> Result<()> {
                 }
             };
             ignore_closed_pipe(printed)
+        }
+        Command::Import {
+            from:
+                cli::ImportSource::ClaudeCode {
+                    transcript,
+                    latest: _,
+                    session,
+                    all,
+                },
+        } => {
+            // clap guarantees a transcript unless --latest was given.
+            import::claude_code(&import::Options {
+                transcript,
+                session,
+                all,
+            })
         }
         Command::Rm { ids, yes } => {
             remove::remove(&store::sessions_dir(&store::data_dir()?), &ids, yes)?;
