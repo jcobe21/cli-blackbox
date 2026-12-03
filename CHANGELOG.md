@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [0.1.0] - 2026-12-03
+
 ### Added
 
 - `bbx start "<title>"` records an interactive bash session: every command line
@@ -117,3 +119,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bbx attach --max-size 18446744073709551615` no longer overflows.
 - `bbx rm` refuses a session recorded in another terminal (its `events.jsonl`
   is locked) instead of only warning; with `--yes` it deleted the recording.
+
+[Unreleased]: https://github.com/jcobe21/cli-blackbox/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/jcobe21/cli-blackbox/releases/tag/v0.1.0
