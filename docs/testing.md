@@ -28,7 +28,8 @@ A change is done only when `scripts/check.sh` passes. Snapshot files live in
 | Layer | Where | How |
 |---|---|---|
 | Pure logic (marker scanner, command tracker, store, list rendering, report) | unit tests in `src/` | Fed byte by byte; event logs compared against **snapshots** with a fake clock, so they are exact. |
-| Command-line surface | `tests/cli.rs` | `assert_cmd`: help, version, refusals, `bbx list`. |
+| Command-line surface | `tests/cli.rs` | `assert_cmd`: help, version, refusals, `bbx list`, `report`, `report --llm` against a fake LLM server. |
+| LLM providers | `src/report/llm.rs`, `src/report/providers/` | Request and response shapes as pure functions; the HTTP path against a fake server on 127.0.0.1 (`std::net::TcpListener` in a thread). No test uses a network or a real API key. |
 | Real recording | `tests/record.rs` | Runs the real `bbx start` in a pseudo-terminal and "types" into it like a user. Each test has its own temporary `HOME` and data dir, so the developer's `~/.bashrc` and sessions are never used. |
 | Edge cases and feel | exploratory scripts, by hand | See below. Findings become automated tests. |
 
@@ -41,9 +42,10 @@ Two rules that keep the end-to-end tests reliable:
 
 ## Count
 
-**2026-11-27: 238 tests** (188 unit, 28 CLI, 22 end-to-end) plus 1 ignored
+**2026-12-03: 280 tests** (223 unit, 34 CLI, 23 end-to-end) plus 1 ignored
 (a known bug, see "Not tested yet"). The inventory below is the one from
-2026-10-21; what the test pass of 2026-11-27 added is listed after it.
+2026-10-21; what the test passes of 2026-11-27 and 2026-12-03 (M5) added is
+listed after it.
 
 ## Inventory (104 tests, 2026-10-21)
 
@@ -158,6 +160,46 @@ redaction and for damaged session folders.
   of the calendar panicked when shown in a local offset.
 - **Flakiness**: `tests/record.rs` and `tests/cli.rs` each ran 5 times in a row,
   before and after these changes: no failures.
+
+## Added 2026-12-03 (M5, LLM write-up)
+
+No test reaches a network or needs a real key: providers talk to a one-thread
+HTTP server on 127.0.0.1 (`providers::fake_server` in unit tests, `fake_llm`
+in `tests/cli.rs`), and Anthropic tests use the key `test-key-not-real`.
+
+- **Prompt building** (`llm`, 15): the prompt for a sample session (snapshot:
+  failure, note, editor with diff, retry, attachment, Ctrl-C, never finished,
+  warning); every session field goes through the sanitizer, seen whole; session
+  text can't close the `<session>` block; settings from flags, environment and
+  defaults; plain http to a remote Anthropic URL refused; consent (yes, no,
+  no terminal, `--yes`) and its summary; the write-up's frame (snapshot) and
+  its cut-off note.
+- **Trimming budget** (`llm`): a 30-command session with one failure at 14 000,
+  9 000, 7 000, 4 000 and 3 200 characters: quiet output goes first, the
+  failure keeps its full output, then its problem lines, then only its line in
+  the timeline; quiet commands are dropped before the failure's output; the
+  end is cut only as a last resort; never over the limit.
+- **Redaction before sending**: secrets of 8 kinds planted in the title,
+  folder, a recorder warning, a command line, output (a private key across
+  lines), a note, a file path, a diff and an attachment never appear in the
+  prompt, with either redaction scope, nor in `report-llm.md`, nor in the HTTP
+  request body sent to Ollama or Anthropic. End to end through the binary:
+  `report --llm ollama --no-redact` keeps the token in `report.md` and keeps it
+  out of the request.
+- **Providers** (`providers`, 12): Ollama and Anthropic round trips (method,
+  path, headers `x-api-key`, `anthropic-version`, `anthropic-beta`, JSON body,
+  no `temperature`); only text blocks kept; `max_tokens`/`length` marked as cut
+  off; Ollama's context sized from the prompt; errors: Ollama not running
+  (closed port), model not pulled, 500, 401 (key never shown), unknown model,
+  529, refusal; a server that never answers times out in `--timeout`;
+  `Debug` hides the key.
+- **CLI** (`tests/cli.rs`, 6; `cli`, 1): write-up written and redacted; a
+  failed request keeps `report.md` and exits 1; Anthropic without a key, and
+  without `--yes` and no terminal, sends nothing; `--yes` sends; `--dry-run`
+  prints the redacted prompt and needs no key; `--model`, `--dry-run`,
+  `--yes`, `--timeout`, `--max-prompt-chars` need `--llm`.
+- **Not tested yet:** a real Ollama and the real Anthropic API (by hand, before
+  the release), and the consent prompt typed into a real terminal.
 
 ## Exploratory checks (2026-10-19)
 

@@ -27,7 +27,7 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | `BBX_SESSION_SOCKET` | ✅ | Private Unix socket of the recorder (`$XDG_RUNTIME_DIR/bbx/`), removed on exit, SIGTERM and panic; a socket left by `kill -9` is tidied up (ADR 005). |
 | `bbx report <id>` | ✅ | Writes `report.md` in the session folder: a readable account, made on this machine without an LLM (see below). `bbx report last` for the most recent session. Secrets are redacted (see below). |
 | `bbx report --no-redact` / `--redact-pii` | ✅ | No redaction, said at the top of the report; or also redact emails and IPv4 addresses (`127.*` and `0.0.0.0` kept). |
-| `bbx report --llm …` | ⏳ M5 | Prints "not implemented yet". |
+| `bbx report --llm ollama\|anthropic` | ✅ (fake server) | Also writes `report-llm.md`, an LLM write-up of the redacted session (see below). `report.md` is written first and is unchanged. Not yet run against a real Ollama or the real Anthropic API. |
 
 ## Recording (`bbx start`)
 
@@ -137,6 +137,25 @@ and `bbx list` keep everything. Design and reasons: [ADR 006](decisions/006-reda
 | Kept: git SHAs, UUIDs, checksums, image digests, base64 in build logs, hex dumps, addresses like `0x08000000`, long paths | ✅ / 🔎 |
 | `bbx: redacted N secrets (…)` on stderr and in the report's header | ✅ |
 
+## LLM write-up (`bbx report --llm`)
+
+Optional; nothing else needs it. Design and reasons:
+[ADR 007](decisions/007-llm-write-up.md). Every item below is tested against a
+fake HTTP server on 127.0.0.1: no test uses a network or a real API key.
+
+| Feature | Status |
+|---|---|
+| `report-llm.md` next to `report.md`: summary, what was tried, root cause and fix, reproduction steps, open questions, citing commands as `(#N)`; headed as an LLM text naming the model | ✅ |
+| Ollama (`POST /api/chat`), default `http://localhost:11434`, model `llama3.2`; `BBX_OLLAMA_URL`, `BBX_OLLAMA_MODEL`, `--model`; context window sized from the prompt | ✅ |
+| Anthropic Messages API, key from `ANTHROPIC_API_KEY`, default model `claude-opus-5-5`; `BBX_ANTHROPIC_URL`, `BBX_ANTHROPIC_MODEL`, `--model` | ✅ |
+| The prompt is always redacted, also with `--no-redact` (which only concerns `report.md`); `--redact-pii` applies to it too. No planted secret reaches a request body, for either provider | ✅ |
+| Before anything leaves the machine (Anthropic, or Ollama on another host): where, how much, what was redacted, then `[y/N]`; without a terminal, refused unless `--yes` | ✅ |
+| `--dry-run` prints the exact prompt and sends nothing (no key needed) | ✅ |
+| Prompt limited to `--max-prompt-chars` (48 000): quiet commands' output goes first, failures and their neighbours are kept longest, and the model is told what was left out | ✅ |
+| Clear errors: Ollama not running, model not pulled, missing or refused key, unknown model, rate limit, overload, refusal, timeout (`--timeout`, 300 s); `report.md` is kept and the exit status is 1 | ✅ |
+| The API key is never printed, sent only over https (or to loopback), and never to another host (no redirects) | ✅ |
+| Output limit reached: the write-up says it may be cut off | ✅ |
+
 ## Listing (`bbx list`)
 
 | Feature | Status |
@@ -195,5 +214,9 @@ and `bbx list` keep everything. Design and reasons: [ADR 006](decisions/006-reda
   continuation prompt) is recorded as a command stopped with Ctrl-C (130), though
   it never ran. From inside bash it looks the same as `( sleep 100 )` stopped with
   Ctrl-C (found 2026-10-21).
+- **LLM write-up:** redaction can only hide what its rules know, so the model
+  may get a secret with no known format (the consent message says so). Not
+  yet tried against a real Ollama or the real Anthropic API; Anthropic answers
+  are not streamed, so a very slow one hits `--timeout`.
 - **Partly tested by a person:** the first manual run (2026-10-20) passed; the
   rest of the manual checklist in [testing.md](testing.md) closes M1.

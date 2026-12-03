@@ -32,6 +32,7 @@ exit                                      # ends the recording
 bbx list
 bbx show last
 bbx report last                           # writes report.md
+bbx report last --llm ollama              # optional: an LLM write-up too
 ```
 
 ## Install
@@ -105,7 +106,7 @@ session id.
 | `bbx attach <file>` | Copy a file into the session. |
 | `bbx list [--json]` | List recorded sessions. |
 | `bbx show <id\|last> [--output] [--failed] [--cmd N]` | Timeline of a session in the terminal; `--output` includes command output, `--failed` only failures, `--cmd N` one command. |
-| `bbx report <id\|last> [--no-redact] [--redact-pii]` | Markdown report; secrets are redacted unless `--no-redact`, and `--redact-pii` also hides emails and IP addresses. `--llm ollama\|anthropic` for an optional LLM write-up (planned). |
+| `bbx report <id\|last> [--no-redact] [--redact-pii] [--llm ollama\|anthropic]` | Markdown report; secrets are redacted unless `--no-redact`, and `--redact-pii` also hides emails and IP addresses. `--llm` adds an optional LLM write-up ([below](#optional-llm-write-up)). |
 | `bbx rm <id\|last> [-y]` | Delete a session (asks first unless `-y`). |
 | `bbx completions <shell>` | Print shell completions. |
 
@@ -123,6 +124,7 @@ output.raw       the raw terminal stream
 attachments/     files added with `bbx attach`
 diffs/           file changes recorded with --track-files
 report.md        the generated report
+report-llm.md    the optional LLM write-up (bbx report --llm)
 ```
 
 The formats are documented in [docs/event-schema.md](docs/event-schema.md) and
@@ -131,11 +133,47 @@ append-only and flushed per event, a crash, `kill -9` or a dropped SSH
 connection still leaves a usable session. After a `kill -9`, `bbx` cannot
 restore your terminal: type `reset` and press Enter.
 
+## Optional LLM write-up
+
+`report.md` lists what happened; it can't say *why* a command failed or which
+attempt fixed it. With `--llm`, `bbx report` also asks a model for that and
+writes it to `report-llm.md`, next to `report.md` (which is written first and
+is the same with or without `--llm`). Nothing else needs a model: recording,
+`show` and `report` work offline.
+
+```bash
+bbx report last --llm ollama                      # local model, nothing leaves the machine
+bbx report last --llm ollama --model qwen2.5
+bbx report last --llm anthropic --dry-run | less  # see exactly what would be sent
+bbx report last --llm anthropic                   # asks before sending
+```
+
+| Provider | Default | Settings |
+|---|---|---|
+| `ollama` | `http://localhost:11434`, model `llama3.2` | `BBX_OLLAMA_URL`, `BBX_OLLAMA_MODEL` or `--model` |
+| `anthropic` | `https://api.anthropic.com`, model `claude-opus-5-5` | key in `ANTHROPIC_API_KEY`; `BBX_ANTHROPIC_MODEL` or `--model` (e.g. `claude-sonnet-5-5`, `claude-haiku-5-5`) |
+
+- The model gets the session **redacted** (always, even with `--no-redact`,
+  which only concerns `report.md`) and trimmed to `--max-prompt-chars`
+  (48 000 by default): failures and the commands around them are kept
+  longest.
+- Before the session leaves the machine (Anthropic, or an Ollama on another
+  host) `bbx` shows where it goes, how much and what was redacted, and asks.
+  In scripts, `--yes` is required.
+- `--dry-run` prints the exact prompt and sends nothing. `--timeout` (300 s by
+  default) limits how long the model may take.
+- If the model can't be reached, `bbx` says why and exits with an error;
+  `report.md` is still written.
+
+An LLM can get things wrong: the write-up says which model wrote it, and
+`report.md` remains the record. Design: [ADR 007](docs/decisions/007-llm-write-up.md).
+
 ## Privacy
 
 - **Local-first.** Recording, viewing and reports work offline. Nothing is sent
   anywhere unless you explicitly use the optional LLM flag (`--llm`), and then
-  only the redacted text goes to the provider you chose.
+  only the redacted text goes to the provider you chose, after you confirm
+  (or pass `--yes`) when it leaves the machine.
 - **Reports are redacted by default.** Tokens, keys and passwords are masked in
   `bbx report`; `--no-redact` is the explicit opt-out.
 - **Raw data stays unredacted on disk.** `events.jsonl` and `output.raw` hold
@@ -160,6 +198,7 @@ on top). The decisions behind it are written down:
 - [ADR 004: deterministic report](docs/decisions/004-deterministic-report.md)
 - [ADR 005: session IPC](docs/decisions/005-session-ipc.md)
 - [ADR 006: redaction](docs/decisions/006-redaction.md)
+- [ADR 007: LLM write-up](docs/decisions/007-llm-write-up.md)
 
 More in [docs/features.md](docs/features.md) (what works today and known limits)
 and [docs/testing.md](docs/testing.md).
@@ -167,8 +206,8 @@ and [docs/testing.md](docs/testing.md).
 ## Status and roadmap
 
 Early development; the interface may still change before 1.0. Supported today:
-Linux (x86_64, aarch64) and **bash only**. Planned: zsh, an optional LLM
-write-up (Ollama and Anthropic), more export formats, collectors for domain
+Linux (x86_64, aarch64) and **bash only**, with an optional LLM write-up
+(Ollama or Anthropic). Planned: zsh, more export formats, collectors for domain
 logs. See the [changelog](CHANGELOG.md) for what each version contains.
 
 ## Contributing
