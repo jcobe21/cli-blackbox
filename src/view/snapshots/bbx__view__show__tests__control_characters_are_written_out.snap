@@ -1,0 +1,14 @@
+---
+source: src/view/show.rs
+expression: out
+---
+title \e[31mred\e[0m\x7f
+lab\x08pc · 2026-10-21 13:48 · 1h 02m · 1 commands, 0 failed
+
+       in /tmp/\x07
++00:01  1s  ✓    printf '\e[2J'	x
++00:03  📝 ring\x07 the\r\e]0;title\e\ bell
+second line
++00:04  📎 attachments/a\eb\u{9b}.png
+
+Full account: bbx report 20261021-134840-checkout-api-test-fails
