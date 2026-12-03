@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- zsh support: `bbx start` records zsh when it is your `$SHELL`, with the same
+  events as bash (command line, folder, times, exit code, exact output, file
+  tracking, notes). It loads your own `.zshenv` and `.zshrc` from your `ZDOTDIR`
+  (or one your `.zshenv` sets) through a private, temporary `ZDOTDIR`, and gives
+  `ZDOTDIR` back as it was; your `precmd`/`preexec`/`zshexit` hooks, prompt
+  (`PROMPT_SUBST`, `RPROMPT`) and instant-prompt frameworks keep working. zsh's
+  `PROMPT_SP` mark is left out of command output (ADR 008).
+
+### Changed
+
+- A `$SHELL` other than bash or zsh is refused with a hint to run
+  `SHELL=$(command -v zsh) bbx start ...` (was: "only bash is supported").
+
 ## [0.1.0] - 2026-12-03
 
 ### Added

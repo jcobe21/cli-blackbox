@@ -4,6 +4,7 @@
 > bash 5.3.9, Rust 1.99.1. How each item was checked is in [testing.md](testing.md).
 > Commands, notes, attachments and redaction re-checked as a user on **2026-11-27**
 > ([validation run](qa/2026-11-27-validation.md)).
+> zsh support added and checked on **2026-12-03** with zsh 5.9 (ADR 008).
 
 Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) only ·
 ⏳ planned.
@@ -12,7 +13,7 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 
 | Command | Status | Notes |
 |---|---|---|
-| `bbx start "<title>"` | ✅ | Records a bash session until you type `exit` or press Ctrl-D. |
+| `bbx start "<title>"` | ✅ | Records your `$SHELL`, bash or zsh, until you type `exit` or press Ctrl-D. |
 | `bbx start --track-files "<title>"` | ✅ | Also saves the changes commands make to the files they name (see below). Off by default. |
 | `-h` / `--help` | ✅ | `-h` is a summary; `--help` adds a quick start, where sessions are kept and the environment variables. `bbx <command> --help` (or `bbx help <command>`) explains each command; `bbx start --help` lists exactly which files are never read. Unimplemented commands are marked as such. |
 | `bbx list` | ✅ | One row per session: id, start time, duration, number of commands (the closing `exit` isn't counted), title. |
@@ -55,6 +56,9 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 |---|---|
 | Your `~/.bashrc` is loaded (prompt, aliases, functions) | ✅ (test rc) / 🔎 (real Fedora rc) |
 | Your own `PROMPT_COMMAND` (string or array) and `DEBUG`/`EXIT` traps keep working | ✅ |
+| zsh: your `.zshenv` and `.zshrc` are loaded from your `ZDOTDIR` (or one your `.zshenv` sets, or `$HOME`); `ZDOTDIR` is given back as it was (exported or not), so `compinit` and plugins use your folder | ✅ |
+| zsh: your `precmd`/`preexec`/`zshexit` hooks see the real `$?`; `PROMPT_SUBST`, multi-line prompts, `RPROMPT` and instant-prompt frameworks (stdout redirected while loading) keep working | ✅ (simulated framework) |
+| zsh: the `PROMPT_SP` mark (`%` after output without a final newline) is not counted as the command's output | ✅ |
 | Your prompt still sees the right `$?` | ✅ |
 | Full-screen programs: `less`, `vi`, `nano` | 🔎 (`nano` by hand) |
 | Window resize reaches the shell (`stty size` 30×100 → 40×120) | 🔎 |
@@ -77,7 +81,7 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | Situation | Result | Status |
 |---|---|---|
 | Not in a terminal (e.g. `bbx start x < /dev/null`) | Refused, nothing created | ✅ |
-| `$SHELL` isn't bash | Refused with a hint, nothing created | ✅ |
+| `$SHELL` is neither bash nor zsh | Refused with a hint, nothing created | ✅ |
 | `bbx start` inside a recording | Refused, nothing created | ✅ |
 | Title with `/`, `..`, `;` | Turned into a safe folder name (`etc-passwd-rm-rf`) | ✅ |
 | Fake markers in output (e.g. `cat` of an old recording) | Ignored: markers carry a per-session secret | ✅ |
@@ -178,12 +182,18 @@ fake HTTP server on 127.0.0.1: no test uses a network or a real API key.
 
 ## Known limitations
 
-- **bash only.** zsh is on the roadmap.
-- **Hidden pipelines:** a command hidden from history (starts with a space) is
-  recorded from `$BASH_COMMAND`, which may show only its first part.
-- **Function definitions and subshells** get the right exit code, but their output
+- **bash and zsh only.** fish, PowerShell and others are refused.
+- **zsh:** a `precmd` *function* (not a hook added with `add-zsh-hook`) runs before
+  bbx's hook, so what it prints is counted as the previous command's output;
+  hooks removed later in the session (`precmd_functions=()`) stop the recording
+  of commands; `exec zsh` starts a shell without hooks. Real oh-my-zsh and
+  powerlevel10k setups are simulated in the tests, not yet tried by hand (ADR 008).
+- **Hidden pipelines (bash):** a command hidden from history (starts with a space) is
+  recorded from `$BASH_COMMAND`, which may show only its first part. zsh records
+  the whole line.
+- **Function definitions and subshells (bash)** get the right exit code, but their output
   isn't linked to them (it is in `output.raw`, just before the event). Recorded only
-  if saved to history.
+  if saved to history. zsh reports them like any other line.
 - **Nested shells** (`ssh`, `sudo -i`, `docker exec`): their commands are recorded
   as one big command, not one by one.
 - **Tools that rewrite `PROMPT_COMMAND` at the first prompt** (e.g. bash-preexec,

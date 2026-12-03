@@ -90,7 +90,7 @@ cargo build --release --target x86_64-unknown-linux-musl
 ## Quick start
 
 ```bash
-bbx start "Fix the failing build"   # a normal bash, now recorded
+bbx start "Fix the failing build"   # your normal bash or zsh, now recorded
 make                                # ... run, fail, investigate ...
 bbx note "the linker error is the missing libfoo-dev"
 sudo apt install libfoo-dev
@@ -109,7 +109,7 @@ session id.
 
 | Command | What it does |
 |---|---|
-| `bbx start [--track-files] "<title>"` | Record a bash session. `--track-files` notes which files named in a command were created, modified or deleted, and saves the diff. |
+| `bbx start [--track-files] "<title>"` | Record a session of your shell (`$SHELL`: bash or zsh). `--track-files` notes which files named in a command were created, modified or deleted, and saves the diff. |
 | `bbx note "<text>"` / `bbx note -` | Add a note, from the text or from stdin. Works inside a session, or afterwards with `--session <id>`. |
 | `bbx attach <file>` | Copy a file into the session. |
 | `bbx list [--json]` | List recorded sessions. |
@@ -195,7 +195,7 @@ An LLM can get things wrong: the write-up says which model wrote it, and
 ## Design
 
 A single Rust binary: a recorder runs your shell in a PTY, small hooks
-installed through a temporary rcfile emit hidden markers around each command,
+installed through temporary startup files emit hidden markers around each command,
 a parser turns the stream and markers into structured events, and the report
 is built deterministically from those events (an LLM can optionally write it up
 on top). The decisions behind it are written down:
@@ -207,6 +207,7 @@ on top). The decisions behind it are written down:
 - [ADR 005: session IPC](docs/decisions/005-session-ipc.md)
 - [ADR 006: redaction](docs/decisions/006-redaction.md)
 - [ADR 007: LLM write-up](docs/decisions/007-llm-write-up.md)
+- [ADR 008: recording zsh](docs/decisions/008-zsh-support.md)
 
 More in [docs/features.md](docs/features.md) (what works today and known limits)
 and [docs/testing.md](docs/testing.md).
@@ -214,8 +215,8 @@ and [docs/testing.md](docs/testing.md).
 ## Status and roadmap
 
 Early development; the interface may still change before 1.0. Supported today:
-Linux (x86_64, aarch64) and **bash only**, with an optional LLM write-up
-(Ollama or Anthropic). Planned: zsh, more export formats, collectors for domain
+Linux (x86_64, aarch64), **bash and zsh**, with an optional LLM write-up
+(Ollama or Anthropic). Planned: more export formats, collectors for domain
 logs. See the [changelog](CHANGELOG.md) for what each version contains.
 
 ## Contributing
