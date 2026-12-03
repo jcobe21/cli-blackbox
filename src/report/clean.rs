@@ -44,6 +44,17 @@ enum State {
 
 const ESC: char = '\u{1b}';
 
+/// Cursor movements never go further than this, however big the number in
+/// the sequence. Without it `ESC [ 999999999999 C` followed by text asked
+/// for a terabyte of spaces. Text itself can still make a line longer.
+const MAX_JUMP: usize = 1 << 14;
+
+/// `cur` moved by `n`, but not past [`MAX_JUMP`] (a position already past
+/// it, reached by printing text or line feeds, is left as it is).
+fn moved(cur: usize, n: usize) -> usize {
+    cur.saturating_add(n).min(cur.max(MAX_JUMP))
+}
+
 #[derive(Debug, Default)]
 struct Screen {
     lines: Vec<Vec<char>>,
@@ -171,6 +182,13 @@ impl Screen {
         }
     }
 
+    /// Like [`Self::move_down`] for a count taken from an escape sequence.
+    fn jump_down(&mut self, n: usize) {
+        if !self.alt {
+            self.row = moved(self.row, n);
+        }
+    }
+
     fn move_up(&mut self, n: usize) {
         if !self.alt {
             self.row = self.row.saturating_sub(n);
@@ -192,15 +210,21 @@ impl Screen {
         }
         let args: Vec<usize> = params.split(';').map(|p| p.parse().unwrap_or(0)).collect();
         // Missing or 0 means 1 for counts and positions.
-        let n = |i: usize| args.get(i).copied().filter(|&v| v > 0).unwrap_or(1);
+        let n = |i: usize| {
+            args.get(i)
+                .copied()
+                .filter(|&v| v > 0)
+                .unwrap_or(1)
+                .min(MAX_JUMP)
+        };
         let mode = args.first().copied().unwrap_or(0);
         match final_char {
             'A' => self.move_up(n(0)),
-            'B' => self.move_down(n(0)),
-            'C' => self.col += n(0),
+            'B' => self.jump_down(n(0)),
+            'C' => self.col = moved(self.col, n(0)),
             'D' => self.col = self.col.saturating_sub(n(0)),
             'E' => {
-                self.move_down(n(0));
+                self.jump_down(n(0));
                 self.col = 0;
             }
             'F' => {
@@ -371,6 +395,20 @@ mod tests {
     }
 
     #[test]
+    fn huge_cursor_moves_do_not_exhaust_memory() {
+        // Found by proptest: each of these tried to allocate hundreds of GB
+        // (or overflowed) when text followed.
+        for seq in ["C", "G", "H", "B", "E", "d", "C\x1b[99999999999C"] {
+            let raw = format!("\x1b[999999999999{seq}x\r\n");
+            let out = clean(raw.as_bytes());
+            assert!(out.lines.iter().all(|l| l.len() < 100_000), "{seq}");
+        }
+        // Long output is still all there.
+        let many: String = (0..40_000).map(|i| format!("{i}\r\n")).collect();
+        assert_eq!(clean(many.as_bytes()).lines.len(), 40_000);
+    }
+
+    #[test]
     fn clear_comes_out_empty() {
         assert_eq!(text("old\r\n\x1b[H\x1b[2J\x1b[3J"), Vec::<String>::new());
         assert_eq!(text("old\r\n\x1b[H\x1b[2Jnew\r\n"), ["new"]);
@@ -422,5 +460,84 @@ mod tests {
         assert_eq!(text("a\x1b[12\x1b[0mb\r\n"), ["ab"]);
         // An unterminated OSC at the very end is simply dropped.
         assert_eq!(text("ok\r\n\x1b]0;title"), ["ok"]);
+    }
+}
+
+#[cfg(test)]
+mod prop_tests {
+    //! Property tests, see docs/testing-properties.md.
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Terminal-ish input: text, controls, and CSI/OSC sequences with
+    /// parameters, including huge ones.
+    fn fragment() -> impl Strategy<Value = Vec<u8>> {
+        let finals = vec![
+            'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'J', 'K', 'X', 'P', '@', 'd', 'f', 'm', 'h',
+            'l',
+        ];
+        prop_oneof![
+            prop::collection::vec(any::<u8>(), 0..16),
+            "[ -~]{0,12}".prop_map(String::into_bytes),
+            prop::sample::select(vec![
+                &b"\r"[..],
+                b"\n",
+                b"\r\n",
+                b"\x08",
+                b"\t",
+                b"\x1b",
+                b"\x1b\\",
+                b"\x07",
+                b"\x1b[?1049h",
+                b"\x1b[?1049l",
+                b"\x1b]0;title\x07",
+                b"\x1bP",
+            ])
+            .prop_map(<[u8]>::to_vec),
+            (
+                "[0-9;?>=]{0,12}",
+                prop::sample::select(finals),
+                prop::option::of(0u64..1_000_000_000)
+            )
+                .prop_map(|(params, fin, num)| {
+                    let n = num.map(|n| n.to_string()).unwrap_or_default();
+                    format!("\x1b[{n}{params}{fin}").into_bytes()
+                }),
+        ]
+    }
+
+    fn raw() -> impl Strategy<Value = Vec<u8>> {
+        prop::collection::vec(fragment(), 0..24).prop_map(|f| f.concat())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn never_panics_on_arbitrary_bytes(bytes in prop::collection::vec(any::<u8>(), 0..256)) {
+            let _ = clean(&bytes);
+        }
+
+        #[test]
+        fn output_is_plain_text(raw in raw()) {
+            let out = clean(&raw);
+            for line in &out.lines {
+                prop_assert!(!line.contains(ESC), "ESC left in {:?}", line);
+                prop_assert!(!line.contains(['\r', '\n', '\u{7}', '\u{8}']), "control in {:?}", line);
+                prop_assert_eq!(line.trim_end(), line.as_str());
+            }
+            // No empty lines at the start or end.
+            prop_assert!(out.lines.first().is_none_or(|l| !l.is_empty()));
+            prop_assert!(out.lines.last().is_none_or(|l| !l.is_empty()));
+        }
+
+        #[test]
+        fn text_without_escapes_keeps_its_content(
+            words in prop::collection::vec("[a-zA-Z0-9]{1,8}", 0..20),
+        ) {
+            // Plain `\r\n` text comes out line for line.
+            let raw: String = words.iter().map(|w| format!("{w}\r\n")).collect();
+            prop_assert_eq!(clean(raw.as_bytes()).lines, words);
+        }
     }
 }

@@ -1,0 +1,55 @@
+---
+source: src/cli.rs
+expression: "help(&[\"bbx\", \"show\", \"--help\"])"
+---
+Show the timeline of a session in the terminal.
+
+One line per command: time since the start (+00:12), how long it took,
+its status and the command line. The folder is printed when it changes.
+Notes (📝) and attachments (📎) appear in order, and in
+--track-files recordings the files each command changed are listed under it.
+
+Status:
+  ✓      succeeded
+  ✗ N    failed with exit status N
+  ⚡      interrupted with Ctrl-C
+  …      never finished (still running, or the recording was cut off)
+
+Works on sessions that are still recording or were cut off.
+Colour is used only when writing to a terminal and NO_COLOR is not set.
+
+Usage: bbx show [OPTIONS] <ID>
+
+Arguments:
+  <ID>
+          Session id as printed by `bbx list`, an unambiguous start of one (e.g. 20261022-14), or `last` for the most recent.
+
+Options:
+  -o, --output
+          Also print each command's output
+
+      --failed
+          Only failed, interrupted and unfinished commands, with their output
+
+      --cmd <N>
+          Print the full cleaned output of command number N and nothing else
+
+      --color <COLOR>
+          When to use colour
+
+          Possible values:
+          - auto:   Only when writing to a terminal and NO_COLOR is not set
+          - always
+          - never
+          
+          [default: auto]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  bbx show last                 timeline of the latest session
+  bbx show 20261022-14 -o       ...with each command's output
+  bbx show last --failed        only what failed, with its output
+  bbx show last --cmd 3         everything command 3 printed, cleaned up
+  bbx show last --cmd 3 | less

@@ -1,6 +1,5 @@
 ---
 source: src/cli.rs
-assertion_line: 192
 expression: "help(&[\"bbx\", \"list\", \"--help\"])"
 ---
 List recorded sessions, oldest first.
@@ -15,8 +14,11 @@ Columns:
 A `?` means part of the session's files is damaged. The session is still
 listed so you can look at what was saved.
 
-Usage: bbx list
+Usage: bbx list [OPTIONS]
 
 Options:
+      --json
+          Print JSON (an array of sessions) instead of a table, for scripts
+
   -h, --help
           Print help (see a summary with '-h')

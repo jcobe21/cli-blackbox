@@ -1,0 +1,19 @@
+---
+source: src/view/show.rs
+expression: "render(&sample(true), ShowOptions::default())"
+---
+Checkout API test fails
+lab-pc · 2026-10-21 13:48 · 1h 02m · 4 commands, 1 failed
+
+       in /home/user/fpga
++00:08      0s  ✓    ls
++00:20  1m 15s  ✗ 2  make sim
++01:37  📝 clk was renamed in the new top
++01:40  1m 00s  ✓    nano tb.vhd
+         modified tb.vhd +1 −1
+         created /etc/secret.key (no diff: sensitive)
++02:50  📎 attachments/scope.png
+       in /tmp
++03:20     30s  ⚡    sleep 100
+
+Full account: bbx report 20261021-134840-checkout-api-test-fails

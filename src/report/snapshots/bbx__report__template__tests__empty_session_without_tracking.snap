@@ -1,5 +1,6 @@
 ---
 source: src/report/template.rs
+assertion_line: 916
 expression: "render(&session, UtcOffset::UTC)"
 ---
 # Checkout API test fails
@@ -8,7 +9,7 @@ expression: "render(&session, UtcOffset::UTC)"
 - **Where:** user@lab-pc · /bin/bash · started in `/home/user/fpga`
 - **Session:** `20261021-160000-empty` · file tracking off
 
-> **Not redacted.** This report shows everything that was on screen, including any password or token that was printed. Check it before sharing.
+> **Redacted:** no secrets found. Emails, IP addresses and host names are kept. The rules can miss a secret with no known format or name, so check before sharing. The files in the session folder are not redacted.
 
 ## Summary
 

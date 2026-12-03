@@ -1,56 +1,152 @@
+/// `eprintln!` that ignores a failed write. bbx's stderr lines are messages
+/// for the user; when stderr is closed or full (the terminal went away) the
+/// work must still be done and the exit status kept, where `eprintln!`
+/// would panic and exit 101 (QA-04).
+macro_rules! say {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
+mod annotate;
 mod cli;
 mod files;
+mod ipc;
 mod parser;
 mod recorder;
+mod redact;
+mod remove;
 mod report;
 mod store;
 mod view;
 
-use anyhow::{bail, Context};
-use clap::Parser;
+use std::io::{IsTerminal, Write};
+
+use anyhow::{bail, Result};
+use clap::{CommandFactory, Parser};
 use time::UtcOffset;
 
-use cli::{Cli, Command};
+use cli::{Cli, ColorChoice, Command};
 
-fn main() -> anyhow::Result<()> {
+/// Colour only on a terminal and when `NO_COLOR` (no-color.org) is unset or
+/// empty, unless the user forced it either way.
+fn use_color(choice: ColorChoice) -> bool {
+    match choice {
+        ColorChoice::Always => true,
+        ColorChoice::Never => false,
+        ColorChoice::Auto => {
+            std::io::stdout().is_terminal()
+                && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+        }
+    }
+}
+
+/// A reader that stops early (`bbx show last | head`, quitting `less`) closes
+/// the pipe; Rust ignores SIGPIPE, so the next write fails with EPIPE. That
+/// is the reader's choice, not an error worth an `Error:` line and status 1.
+fn ignore_closed_pipe(result: Result<()>) -> Result<()> {
+    match result {
+        Err(err)
+            if err.chain().any(|cause| {
+                cause
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
+            }) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+fn main() -> Result<()> {
     let cli = Cli::parse();
-    let name = match cli.command {
+    match cli.command {
         Command::Start { title, track_files } => {
             let code = recorder::start(&title, track_files)?;
             std::process::exit(code);
         }
-        Command::List => {
-            // Read while still single-threaded (see `time` docs on soundness).
+        Command::List { json } => {
+            let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
+            let printed = if json {
+                view::list_json(&mut std::io::stdout().lock(), &sessions)
+            } else {
+                // Read while still single-threaded (see `time` docs on soundness).
+                let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+                view::list(&mut std::io::stdout().lock(), &sessions, local)
+            };
+            ignore_closed_pipe(printed)
+        }
+        Command::Note { text, session } => annotate::note(&text, session.as_deref()),
+        Command::Attach {
+            path,
+            force,
+            max_size,
+            session,
+        } => annotate::attach(&path, force, max_size, session.as_deref()),
+        Command::Show {
+            id,
+            output,
+            failed,
+            cmd,
+            color,
+        } => {
             let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
             let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
-            view::list(&mut std::io::stdout().lock(), &sessions, local)?;
-            return Ok(());
+            let session = store::resolve_session(&sessions, &id)?;
+            // Lenient: a damaged session should still show what it can.
+            let loaded = report::load_with(&session, true)?;
+            let mut out = std::io::stdout().lock();
+            let printed = match cmd {
+                Some(n) => view::show_command(&mut out, &loaded, n),
+                None => {
+                    let opts = view::ShowOptions {
+                        output,
+                        failed,
+                        color: use_color(color),
+                    };
+                    view::show(&mut out, &loaded, opts, local)
+                }
+            };
+            ignore_closed_pipe(printed)
         }
-        Command::Note { .. } => "note",
-        Command::Attach { .. } => "attach",
-        Command::Show { .. } => "show",
-        Command::Report { id, llm } => {
+        Command::Rm { ids, yes } => {
+            remove::remove(&store::sessions_dir(&store::data_dir()?), &ids, yes)?;
+            Ok(())
+        }
+        Command::Completions { shell } => {
+            let mut command = Cli::command();
+            // clap_complete panics when its writer fails (full disk, closed
+            // pipe), so render into memory and do the fallible write here.
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut command, "bbx", &mut script);
+            ignore_closed_pipe(std::io::stdout().write_all(&script).map_err(Into::into))
+        }
+        Command::Report {
+            id,
+            llm,
+            no_redact,
+            redact_pii,
+        } => {
             if llm.is_some() {
                 bail!("`--llm` is not implemented yet; `bbx report {id}` writes the report without it");
             }
             let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
             let sessions = store::list_sessions(&store::sessions_dir(&store::data_dir()?))?;
-            // Ids start with a date, so `last` can't be one.
-            let session = if id == "last" {
-                sessions
-                    .into_iter()
-                    .last()
-                    .context("no sessions yet; `bbx start \"<title>\"` records one")?
-            } else {
-                sessions
-                    .into_iter()
-                    .find(|s| s.id == id)
-                    .with_context(|| format!("no session `{id}`; `bbx list` shows the ids"))?
-            };
-            let path = report::write(&session, local)?;
-            eprintln!("bbx: report written to {}", path.display());
-            return Ok(());
+            let session = store::resolve_session(&sessions, &id)?;
+            // On unless the user explicitly opts out (privacy by default).
+            let redactor = (!no_redact).then(|| {
+                redact::Redactor::new(if redact_pii {
+                    redact::Scope::SecretsAndPii
+                } else {
+                    redact::Scope::Secrets
+                })
+            });
+            let (path, redaction) = report::write(&session, local, redactor)?;
+            say!("{}", redaction.summary());
+            say!("bbx: report written to {}", path.display());
+            Ok(())
         }
-    };
-    bail!("`bbx {name}` is not implemented yet")
+    }
 }

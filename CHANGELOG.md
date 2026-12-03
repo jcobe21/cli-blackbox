@@ -23,8 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation: event schema, session layout, ADR 001 to ADR 004,
   features, testing guide, development log, use cases.
 - `scripts/check.sh` and `scripts/measure-latency.py`.
-- Command-line skeleton: `note`, `attach`, `show` and `report --llm` are
-  accepted but not implemented yet.
+- Command-line skeleton: `report --llm` is accepted but not implemented yet.
 - `bbx start --track-files`: notes which files named in a command it created,
   modified or deleted (size, lines added/removed) and saves the change as a
   replayable diff in `diffs/<seq>.diff`. Sensitive, binary and large files are
@@ -45,11 +44,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that removed, moved or copied files (`rm`, `mv`, `cp`, …), whose effect
   nothing recorded.
 - `bbx report last` reports on the most recent session.
+- `bbx show <id|last>`: session timeline in the terminal, with `--output`,
+  `--failed`, `--cmd N` and `--color auto|always|never` (honours `NO_COLOR`).
+- `bbx rm <id|last>…` deletes sessions, with confirmation unless `-y`.
+- `bbx completions <shell>` prints shell completions.
+- `bbx list --json` with stable field names.
+- Sessions can be named by full id, `last` or a unique prefix in `report`,
+  `show` and `rm`.
+- `bbx note <text>` adds a note to the running session (`-` reads it from
+  stdin, up to 64 KiB); prints nothing on success.
+- `bbx attach <path>` copies a file into the session's `attachments/` (unique
+  safe names like `scope-2.png`); refuses folders, devices, files over
+  `--max-size` (default 50M) and, unless `--force`, files that look like secrets.
+- `--session <id|last>` on both adds a note or file to a finished session.
+- Recorded shells get `BBX_SESSION_SOCKET`, the recorder's private Unix socket
+  (ADR 005).
+- `bbx report` redacts secrets by default: known token formats, private key
+  blocks, passwords in URLs, command lines and `~/.netrc`, `password=`/`token=`
+  style values and random-looking strings after a word like `key`. Each becomes
+  `[REDACTED:<rule>]`; the report and stderr say how many per rule. Raw session
+  files stay unredacted (ADR 006).
+- `bbx report --no-redact` turns redaction off (said at the top of the report);
+  `--redact-pii` also redacts email and IPv4 addresses.
 
 ### Fixed
+
+- bbx no longer panics (exit 101) when its stderr can't be written, e.g. when
+  the terminal went away; it keeps recording and exits with the shell's status.
 
 - `bbx list` no longer counts the `exit` that closed a session as a command.
 - Report: "How to reproduce" dropped lines that start with `cd` or a viewer but
   do more (`cd BSP && rm -r old`); they are kept now, followed by a fresh `cd`.
 - Report: lines that differ only in quoted text (git's `Submodule path '…':
   checked out '…'`) are collapsed as similar; problem lines keep their names.
+- Redaction: attachment stored names are redacted (they come from the file's
+  name); quoted option values with spaces (`mysql -p"a b"`, `--password 'a b'`,
+  `curl -u 'user:a b'`) go whole; GitHub, GitLab and Slack tokens glued to a
+  word (`\e[31mghp_…` typed in a command) are found; test results (`PASS: 3`,
+  `PASS: tests/foo.test`) and parser errors (`Unexpected token: ')'`) are kept.
+- Report: diffs are read only from the session's `diffs/` folder (no `..`,
+  absolute paths, symlinks or pipes named in `events.jsonl`); `report.md.tmp`
+  is never written through a symlink.
+- `bbx attach --max-size 18446744073709551615` no longer overflows.
+- `bbx rm` refuses a session recorded in another terminal (its `events.jsonl`
+  is locked) instead of only warning; with `--yes` it deleted the recording.

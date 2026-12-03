@@ -1,1 +1,18 @@
 /target
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# Claude Code local state (worktrees, settings)
+.claude/
+
+# Snapshot tests: unreviewed output from insta
+*.snap.new
+*.pending-snap
+
+# Recorded sessions never belong in the repo
+sessions/

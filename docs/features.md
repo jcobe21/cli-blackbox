@@ -2,6 +2,8 @@
 
 > Last verified: **2026-10-22** (milestone M1, file tracking, M3 report), on Fedora 44,
 > bash 5.3.9, Rust 1.99.1. How each item was checked is in [testing.md](testing.md).
+> Commands, notes, attachments and redaction re-checked as a user on **2026-11-27**
+> ([validation run](qa/2026-11-27-validation.md)).
 
 Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) only ·
 ⏳ planned.
@@ -14,8 +16,17 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | `bbx start --track-files "<title>"` | ✅ | Also saves the changes commands make to the files they name (see below). Off by default. |
 | `-h` / `--help` | ✅ | `-h` is a summary; `--help` adds a quick start, where sessions are kept and the environment variables. `bbx <command> --help` (or `bbx help <command>`) explains each command; `bbx start --help` lists exactly which files are never read. Unimplemented commands are marked as such. |
 | `bbx list` | ✅ | One row per session: id, start time, duration, number of commands (the closing `exit` isn't counted), title. |
-| `bbx note`, `bbx attach`, `bbx show` | ⏳ M2 | Print "not implemented yet". |
-| `bbx report <id>` | ✅ | Writes `report.md` in the session folder: a readable account, made on this machine without an LLM (see below). `bbx report last` for the most recent session. |
+| `bbx show <id\|last\|prefix>` | ✅ | Timeline in the terminal: relative time, duration, ✓/✗ exit code, cwd changes, notes, attachments, file changes. `-o/--output` adds cleaned and trimmed output, `--failed` shows only failures, `--cmd N` shows one command's full output (same numbering as `report`). Colour only on a TTY, honours `NO_COLOR`, `--color auto\|always\|never`. Works on unfinished sessions and on a cut-off last line; a bad line in the middle of `events.jsonl` stops it (see limits). Not redacted. |
+| `bbx rm <id\|last>…` | ✅ | Deletes sessions. Asks on a TTY unless `-y`. Refuses a session that is being recorded, in this terminal or another one (since 2026-11-27), and anything outside the sessions folder (`..`, absolute paths, symlinks). |
+| `bbx completions <shell>` | ✅ | Prints shell completions (bash, zsh, fish, …). |
+| `bbx list --json` | ✅ | Machine-readable list with stable fields: `id, path, title, host, started_at, ended_at, duration_secs, commands`. |
+| Session ids | ✅ | `report`, `show` and `rm` accept a full id, `last`, or a unique prefix. An ambiguous prefix lists the matches. |
+| `bbx note <text>` | ✅ | From inside a session: adds a note, logged in order between the commands around it. `-` reads it from stdin (up to 64 KiB). Prints nothing on success. |
+| `bbx attach <path>` | ✅ | From inside a session: copies a file into `attachments/` under a safe, unique name (`scope-2.png`). Refuses folders, devices, files over `--max-size` (default 50M) and, unless `--force`, files that look like secrets (same rules as `--track-files`). |
+| `--session <id\|last>` on `note`/`attach` | ✅ | Adds a note or file to a finished or killed session after the fact. Refuses a session that is still recording. |
+| `BBX_SESSION_SOCKET` | ✅ | Private Unix socket of the recorder (`$XDG_RUNTIME_DIR/bbx/`), removed on exit, SIGTERM and panic; a socket left by `kill -9` is tidied up (ADR 005). |
+| `bbx report <id>` | ✅ | Writes `report.md` in the session folder: a readable account, made on this machine without an LLM (see below). `bbx report last` for the most recent session. Secrets are redacted (see below). |
+| `bbx report --no-redact` / `--redact-pii` | ✅ | No redaction, said at the top of the report; or also redact emails and IPv4 addresses (`127.*` and `0.0.0.0` kept). |
 | `bbx report --llm …` | ⏳ M5 | Prints "not implemented yet". |
 
 ## Recording (`bbx start`)
@@ -48,7 +59,7 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | Window resize reaches the shell (`stty size` 30×100 → 40×120) | 🔎 |
 | Other terminal integrations (OSC 133, etc.) pass through untouched | ✅ |
 | `bbx`'s markers never appear on screen or in `output.raw` | ✅ |
-| Overhead per command: ~3.7 ms vs 0.4 ms for plain bash (Enter → next prompt) | 🔎 |
+| Overhead per command: ~1.0 ms vs 0.08 ms for plain bash (Enter → next prompt, release build, 2026-11-26) | 🔎 |
 
 ### Never lose data
 
@@ -110,6 +121,22 @@ Made without an LLM, the same every time. Design and reasons:
 | Real sessions: 4.4 MB `dnf upgrade` → 157-line report in 0.04 s, keeping its one download error | 🔎 |
 | Output over 8 MiB: only its first 1 MiB and last 7 MiB are read, so memory stays bounded | not tested yet |
 
+## Redaction (`bbx report`)
+
+Only `report.md` is redacted; `events.jsonl`, `output.raw`, `diffs/`, `bbx show`
+and `bbx list` keep everything. Design and reasons: [ADR 006](decisions/006-redaction.md).
+
+| Feature | Status |
+|---|---|
+| Known token formats: GitHub, GitLab, Slack, Stripe, Google, AWS, OpenAI, Anthropic, npm, JWTs | ✅ / 🔎 |
+| Private key blocks (OpenSSH, PKCS#8, RSA, PGP), also cut ones | ✅ / 🔎 |
+| Passwords in URLs, `mysql -p…`, `sshpass -p`, `curl -u`, `--password`, `Authorization:` headers, `~/.netrc` | ✅ / 🔎 |
+| Values of `password=`, `*_TOKEN=`, `secret:`, `api_key=`, WireGuard `PrivateKey`/`PresharedKey`, kubeconfig `client-key-data` | ✅ / 🔎 |
+| Random-looking strings right after `key`, `token`, `session id`, … | ✅ |
+| Title, command lines, output, notes, attachment paths and diffs, before trimming | ✅ |
+| Kept: git SHAs, UUIDs, checksums, image digests, base64 in build logs, hex dumps, addresses like `0x08000000`, long paths | ✅ / 🔎 |
+| `bbx: redacted N secrets (…)` on stderr and in the report's header | ✅ |
+
 ## Listing (`bbx list`)
 
 | Feature | Status |
@@ -146,12 +173,21 @@ Made without an LLM, the same every time. Design and reasons:
 - **File tracking skips function definitions and `( … )` subshells**: bash reports
   them only after they ran.
 - **Diffs contain file content** (the changed lines and 3 lines of context). That
-  is the point of `--track-files`; redaction (M4) will cover them before any
-  report leaves the machine.
+  is the point of `--track-files`; the report redacts them, the files in `diffs/`
+  are kept as recorded.
 - **Progress bars make output large:** a 12-minute `dnf upgrade` stored 4.4 MB
   in `output.raw`. The report trims it (ADR 004); `output.raw` itself has no cap
   yet (open question).
-- **The report is not redacted** (M4): it shows whatever was on screen.
+- **Redaction misses secrets with no known format or name**: a key printed on
+  its own line (`cat wg.key`), `~/.pgpass` lines, Vault (`hvs.`) or Hugging Face
+  (`hf_`) tokens on their own. It also replaces some harmless values: a
+  `public key:` or `signing key:` followed by a hash, a UUID after `session id`,
+  `password = getpass()` in code. The session id keeps a token typed in the
+  title (lowercased, cut). Check the report before sharing.
+- **Ctrl-D at the prompt** records a phantom "never finished" copy of the last
+  command (QA-01, open). `exit` doesn't.
+- **A bad line in the middle of `events.jsonl`** makes `bbx show` and
+  `bbx report` fail with the line number; a cut-off last line is fine (QA-07).
 - **The report's cleaner is not a full terminal:** no line wrapping, wide
   characters count as one column, and absolute cursor moves outside full-screen
   programs are approximate.

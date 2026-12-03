@@ -10,7 +10,8 @@ use time::macros::format_description;
 use time::UtcOffset;
 
 use super::compact;
-use super::{Command, Entry, Session};
+use super::{Command, Entry, Redaction, Session};
+use crate::redact::Scope;
 use crate::store::{Change, FileChange, Skip, Timestamp};
 
 /// Diff lines shown per command before pointing to the diff file.
@@ -89,10 +90,10 @@ pub fn render(session: &Session, local: UtcOffset) -> String {
 
 fn header(md: &mut String, session: &Session, local: UtcOffset) {
     let meta = &session.meta;
-    let start = meta.started_at.datetime().to_offset(local);
+    let start = meta.started_at.at_offset(local);
     let when = match meta.ended_at {
         Some(end) => {
-            let end_local = end.datetime().to_offset(local);
+            let end_local = end.at_offset(local);
             let end_text = if end_local.date() == start.date() {
                 fmt(end_local, TIME)
             } else {
@@ -125,15 +126,43 @@ fn header(md: &mut String, session: &Session, local: UtcOffset) {
          - **When:** {when}\n\
          - **Where:** {}@{} · {} · started in {}\n\
          - **Session:** {} · {tracking}\n\n\
-         > **Not redacted.** This report shows everything that was on screen, \
-         including any password or token that was printed. Check it before sharing.\n\n",
+         > {}\n\n",
         meta.title.trim(),
         meta.user,
         meta.host,
         meta.shell,
         code(&meta.cwd),
         code(&session.id),
+        redaction_line(&session.redaction),
     );
+}
+
+/// Says whether the report was redacted and by which rules, so a reader
+/// knows what the placeholders are and what was left in on purpose.
+fn redaction_line(redaction: &Redaction) -> String {
+    let (scope, findings) = match redaction {
+        Redaction::Off => {
+            return "**Not redacted** (`--no-redact`). This report shows everything that \
+                    was on screen, including any password or token that was printed. \
+                    Check it before sharing."
+                .to_string();
+        }
+        Redaction::On { scope, findings } => (scope, findings),
+    };
+    let what = if findings.is_empty() {
+        "no secrets found".to_string()
+    } else {
+        format!("{findings} replaced with `[REDACTED:<rule>]`")
+    };
+    let kept = match scope {
+        Scope::Secrets => "Emails, IP addresses and host names are kept.",
+        Scope::SecretsAndPii => "Emails and IPv4 addresses are redacted too.",
+    };
+    format!(
+        "**Redacted:** {what}. {kept} The rules can miss a secret with no known \
+         format or name, so check before sharing. The files in the session folder \
+         are not redacted."
+    )
 }
 
 fn summary(md: &mut String, session: &Session, commands: &[&Command]) {
@@ -511,12 +540,46 @@ fn first_program(cmd: &str) -> &str {
 }
 
 /// The program of each part of `a && b; c | d`, in order, empty parts left
-/// out. Quotes aren't understood, so `echo "a; rm b"` gives `echo`, `rm`:
-/// for the report that errs on the side of mentioning a command.
+/// out. A separator inside quotes or after a `\` is text, so
+/// `echo "a; rm b"` is one `echo`. Commands inside `"$(…)"` are not looked
+/// for: rare in an interactive line, and only a report row is lost.
 fn command_parts(cmd: &str) -> impl Iterator<Item = &str> {
-    cmd.split(['\n', ';', '&', '|'])
+    split_unquoted(cmd)
+        .into_iter()
         .map(first_program)
         .filter(|p| !p.is_empty())
+}
+
+/// `cmd` cut at every newline, `;`, `&` and `|` that bash would see as a
+/// separator: not inside '…' or "…", not escaped with `\`. An unclosed
+/// quote runs to the end.
+fn split_unquoted(cmd: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in cmd.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, c) {
+            // No escapes inside single quotes: `'a\'` is closed.
+            (Some('\''), '\'') => quote = None,
+            (Some('\''), _) => {}
+            (_, '\\') => escaped = true,
+            (Some('"'), '"') => quote = None,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\n' | ';' | '&' | '|') => {
+                parts.push(&cmd[start..i]);
+                start = i + c.len_utf8();
+            }
+            (None, _) => {}
+        }
+    }
+    parts.push(&cmd[start..]);
+    parts
 }
 
 /// What each [`FILE_WRITERS`] program in the line does, once each, in order,
@@ -540,7 +603,7 @@ fn fmt(dt: time::OffsetDateTime, format: &[BorrowedFormatItem<'_>]) -> String {
 }
 
 fn clock(ts: Timestamp, local: UtcOffset) -> String {
-    fmt(ts.datetime().to_offset(local), TIME)
+    fmt(ts.at_offset(local), TIME)
 }
 
 fn took(c: &Command) -> String {
@@ -679,6 +742,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::redact::{Findings, Redactor};
     use crate::report::clean::{self, CleanOutput};
     use crate::store::Meta;
     use time::macros::datetime;
@@ -698,6 +762,15 @@ mod tests {
             output: CleanOutput::default(),
             files: Vec::new(),
             diff: None,
+        }
+    }
+
+    /// What `bbx report` gives a session without secrets: redaction is on
+    /// by default.
+    fn nothing_found() -> Redaction {
+        Redaction::On {
+            scope: Scope::Secrets,
+            findings: Findings::default(),
         }
     }
 
@@ -789,6 +862,7 @@ mod tests {
                 Entry::Command(tail),
             ],
             warnings: vec!["The recording didn't finish normally.".into()],
+            redaction: nothing_found(),
         }
     }
 
@@ -842,6 +916,7 @@ mod tests {
             meta: meta(false),
             entries: commands.into_iter().map(Entry::Command).collect(),
             warnings: Vec::new(),
+            redaction: nothing_found(),
         };
         insta::assert_snapshot!(render(&session, UtcOffset::UTC));
     }
@@ -862,6 +937,36 @@ mod tests {
         assert_eq!(actions("sudo dnf install vim"), Vec::<&str>::new());
     }
 
+    /// Found by proptest: a damaged log with a date at the very end of the
+    /// calendar made `to_offset` panic while rendering it in local time.
+    #[test]
+    fn dates_at_the_edge_of_the_calendar_do_not_panic() {
+        let edge: Timestamp = serde_json::from_str(r#""9999-12-31T23:59:59Z""#).unwrap();
+        let mut c = command(1, "make", "/w", 0, Some(0));
+        c.started_at = edge;
+        c.ended_at = Some(edge);
+        let mut session = Session {
+            id: "20261021-160000-edge".into(),
+            dir: PathBuf::from("/data/sessions/20261021-160000-edge"),
+            meta: meta(false),
+            entries: vec![
+                Entry::Command(c),
+                Entry::Note {
+                    at: edge,
+                    text: "n".into(),
+                },
+            ],
+            warnings: Vec::new(),
+            redaction: nothing_found(),
+        };
+        session.meta.started_at = edge;
+        session.meta.ended_at = Some(edge);
+        let east = UtcOffset::from_hms(2, 0, 0).unwrap();
+        assert!(render(&session, east).contains("23:59:59"));
+        let mut out = Vec::new();
+        crate::view::show(&mut out, &session, Default::default(), east).unwrap();
+    }
+
     #[test]
     fn empty_session_without_tracking() {
         let session = Session {
@@ -870,8 +975,422 @@ mod tests {
             meta: meta(false),
             entries: Vec::new(),
             warnings: Vec::new(),
+            redaction: nothing_found(),
         };
         insta::assert_snapshot!(render(&session, UtcOffset::UTC));
+    }
+
+    /// Fake secrets in real formats, built at run time so secret scanners
+    /// don't flag this file. Each one appears somewhere in [`leaky`].
+    struct Planted {
+        github: String,
+        password: &'static str,
+        mysql: &'static str,
+        aws_id: String,
+        aws_secret: String,
+        jwt: String,
+        anthropic: String,
+        key_line: &'static str,
+        stripe: String,
+        google: String,
+        slack: String,
+    }
+
+    fn planted() -> Planted {
+        Planted {
+            github: format!("ghp_{}", "aB3dE6".repeat(6)),
+            password: "hunter2-Xq9",
+            mysql: "S3cretPass",
+            aws_id: format!("AKIA{}", "IOSFODNN7EXAMPLE"),
+            aws_secret: format!("wJalrXUtnFEMI/K7MDENG/{}", "bPxRfiCYEXAMPLEKEY"),
+            jwt: format!(
+                "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJqdWFuIn0.{}",
+                "dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+            ),
+            anthropic: format!("sk-ant-api03-{}", "Zx8Qp2Lm4Vn7Rt1Ks9Wd".repeat(3)),
+            key_line: "MIIEowIBAAKCAQEAx5Zx8Qp2Lm4Vn7Rt1Ks9Wd",
+            stripe: format!("sk_live_{}", "Zx8Qp2Lm4Vn7Rt1K"),
+            google: format!("AIza{}", "Sy9Bq2Lm4Vn7Rt1Ks8Wd3Fg6Hj0Kl5Zx7Cv"),
+            slack: format!("xoxb-{}-{}", "1234567890", "AbCdEf123456"),
+        }
+    }
+
+    impl Planted {
+        fn all(&self) -> Vec<&str> {
+            vec![
+                &self.github,
+                self.password,
+                self.mysql,
+                &self.aws_id,
+                &self.aws_secret,
+                &self.jwt,
+                &self.anthropic,
+                self.key_line,
+                &self.stripe,
+                &self.google,
+                &self.slack,
+            ]
+        }
+    }
+
+    /// A session that printed, typed and saved secrets everywhere the report
+    /// looks: commands (and so "How to reproduce"), long trimmed output, the
+    /// tail quoted under "What failed", a key block, a note and a diff.
+    fn leaky(p: &Planted) -> Session {
+        let dir = "/home/user/deploy";
+        let mut export = command(
+            1,
+            &format!("export GITHUB_TOKEN={}", p.github),
+            dir,
+            0,
+            Some(0),
+        );
+        export.output = CleanOutput::default();
+
+        let clone = command(
+            2,
+            &format!(
+                "git clone https://user:{}@git.example.com/infra.git",
+                p.password
+            ),
+            dir,
+            5,
+            Some(9),
+        );
+
+        let mut mysql = command(
+            3,
+            &format!("mysql -u root -p{} -h db1.lab -e 'select 1'", p.mysql),
+            dir,
+            20,
+            Some(21),
+        );
+        mysql.exit_code = Some(1);
+        mysql.output = clean::clean(
+            format!(
+                "mysql: [Warning] Using a password on the command line interface can be insecure.\r\n\
+                 ERROR 1045 (28000): Access denied for user 'root'@'10.0.0.7' (password: YES)\r\n\
+                 retrying with \x1b[1m--password={}\x1b[0m\r\n",
+                p.mysql
+            )
+            .as_bytes(),
+        );
+
+        let mut creds = command(4, "cat ~/.aws/credentials", dir, 30, Some(30));
+        creds.output = clean::clean(
+            format!(
+                "[default]\r\naws_access_key_id = {}\r\naws_secret_access_key = {}\r\n",
+                p.aws_id, p.aws_secret
+            )
+            .as_bytes(),
+        );
+
+        // Long enough to be trimmed; the token is in a line the trim keeps
+        // (the end) and the JWT in the command.
+        let mut curl = command(
+            5,
+            &format!(
+                "curl -sv -H 'Authorization: Bearer {}' https://api.example.com/v1/keys",
+                p.jwt
+            ),
+            dir,
+            40,
+            Some(42),
+        );
+        let mut raw = String::new();
+        for i in 1..=80 {
+            raw.push_str(&format!("< x-request-line-{i}: ok\r\n"));
+        }
+        raw.push_str(&format!(
+            "{{\"name\": \"ci\", \"api_key\": \"{}\"}}\r\n",
+            p.anthropic
+        ));
+        curl.output = clean::clean(raw.as_bytes());
+
+        let mut vault = command(
+            6,
+            "vault kv get -field=key secret/deploy",
+            dir,
+            50,
+            Some(51),
+        );
+        vault.output = clean::clean(
+            format!(
+                "-----BEGIN RSA PRIVATE KEY-----\r\n{}\r\nZm9vYmFyYmF6cXV4cXV1eA==\r\n\
+                 -----END RSA PRIVATE KEY-----\r\n",
+                p.key_line
+            )
+            .as_bytes(),
+        );
+
+        let mut nano = command(7, "nano config.yaml", dir, 60, Some(90));
+        nano.output = clean::clean(b"\x1b[?1049h\x1b[H\x1b[2Jdrawing\x1b[?1049l\r");
+        nano.files = vec![FileChange {
+            path: format!("{dir}/config.yaml"),
+            change: Change::Modified,
+            size_before: Some(120),
+            size_after: Some(260),
+            lines_added: Some(3),
+            lines_removed: Some(1),
+            diff: Some("diffs/14.diff".into()),
+            skipped: None,
+        }];
+        nano.diff = Some((
+            "diffs/14.diff".into(),
+            format!(
+                "--- a/home/user/deploy/config.yaml\n+++ b/home/user/deploy/config.yaml\n\
+                 @@ -1,2 +1,4 @@\n db_host: db1.lab\n-stripe_key: CHANGEME\n\
+                 +stripe_key: {}\n+maps:\n+  api_key: {}\n",
+                p.stripe, p.google
+            ),
+        ));
+
+        // What must survive: SHAs, UUIDs, hosts, IPs, emails.
+        let mut log = command(8, "git log -1 --format='%H %ae'", dir, 95, Some(95));
+        log.output = clean::clean(
+            b"3f2a9c1d2e8b74a6f9e0d1c2b3a4f5e6d7c8b9a0 user@example.com\r\n\
+              deploy id 550e8400-e29b-41d4-a716-446655440000 on 10.0.0.7\r\n",
+        );
+
+        Session {
+            id: "20261126-101500-rotate-keys".into(),
+            dir: PathBuf::from("/data/sessions/20261126-101500-rotate-keys"),
+            meta: Meta {
+                title: "rotate keys".into(),
+                cwd: dir.into(),
+                ..meta(true)
+            },
+            entries: vec![
+                Entry::Command(export),
+                Entry::Command(clone),
+                Entry::Command(mysql),
+                Entry::Note {
+                    at: at(25),
+                    text: format!("old slack bot token was {}", p.slack),
+                },
+                Entry::Command(creds),
+                Entry::Command(curl),
+                Entry::Command(vault),
+                Entry::Command(nano),
+                Entry::Command(log),
+            ],
+            warnings: Vec::new(),
+            redaction: Redaction::Off,
+        }
+    }
+
+    /// The stored name of an attachment comes from the file's own name, so
+    /// a token in the name is in it too.
+    #[test]
+    fn attachment_names_are_redacted() {
+        let p = planted();
+        let mut session = Session {
+            id: "20261127-090000-attach".into(),
+            dir: PathBuf::from("/home/user/sessions/20261127-090000-attach"),
+            meta: meta(false),
+            entries: vec![Entry::Attachment {
+                at: at(5),
+                original_path: format!("/home/user/{}.txt", p.github),
+                stored_as: format!("attachments/{}.txt", p.github),
+            }],
+            warnings: Vec::new(),
+            redaction: Redaction::Off,
+        };
+        crate::report::redact(&mut session, Redactor::default());
+        let md = render(&session, UtcOffset::UTC);
+        assert!(!md.contains(&p.github[..12]), "{md}");
+        assert!(
+            md.contains("attachments/[REDACTED:github-token].txt"),
+            "{md}"
+        );
+    }
+
+    #[test]
+    fn report_with_planted_secrets_is_redacted() {
+        let p = planted();
+        let mut session = leaky(&p);
+        crate::report::redact(&mut session, Redactor::default());
+        let md = render(&session, UtcOffset::UTC);
+        for secret in p.all() {
+            // Any 8 characters of it would be a leak.
+            for start in 0..=secret.len() - 8 {
+                let part = &secret[start..start + 8];
+                assert!(!md.contains(part), "leaked {part:?} of {secret:?}:\n{md}");
+            }
+        }
+        for kept in [
+            "3f2a9c1d2e8b74a6f9e0d1c2b3a4f5e6d7c8b9a0",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "user@example.com",
+            "10.0.0.7",
+            "git.example.com",
+            "https://user:",
+            "db1.lab",
+        ] {
+            assert!(md.contains(kept), "{kept} should be kept:\n{md}");
+        }
+        insta::assert_snapshot!(md);
+    }
+
+    #[test]
+    fn report_says_when_it_is_not_redacted() {
+        let p = planted();
+        let session = leaky(&p);
+        let md = render(&session, UtcOffset::UTC);
+        assert!(md.contains("> **Not redacted** (`--no-redact`)."), "{md}");
+        assert!(md.contains(&p.github), "--no-redact must keep everything");
+        assert_eq!(
+            session.redaction.summary(),
+            "bbx: not redacted (--no-redact): check the report before sharing"
+        );
+    }
+
+    #[test]
+    fn redaction_summary_and_pii_scope() {
+        let p = planted();
+        let mut session = leaky(&p);
+        crate::report::redact(&mut session, Redactor::new(Scope::SecretsAndPii));
+        let md = render(&session, UtcOffset::UTC);
+        assert!(
+            md.contains("Emails and IPv4 addresses are redacted too."),
+            "{md}"
+        );
+        assert!(
+            !md.contains("user@example.com") && !md.contains("10.0.0.7"),
+            "{md}"
+        );
+        assert!(md.contains("db1.lab"), "host names are kept: {md}");
+        assert!(session.redaction.summary().starts_with("bbx: redacted "));
+
+        let mut clean_session = sample();
+        crate::report::redact(&mut clean_session, Redactor::default());
+        assert_eq!(clean_session.redaction, nothing_found());
+        assert_eq!(
+            clean_session.redaction.summary(),
+            "bbx: no secrets found to redact"
+        );
+    }
+
+    /// `echo "a; rm b"` only prints: a separator inside quotes (or escaped)
+    /// doesn't start another command, so nothing is listed as touched.
+    #[test]
+    fn quoted_separators_are_not_command_boundaries() {
+        let actions = |cmd: &str| file_actions(&command(1, cmd, "/", 0, Some(0)));
+        let none = Vec::<&str>::new();
+        assert_eq!(actions(r#"echo "a; rm b""#), none);
+        assert_eq!(actions("echo 'x | mv a b && cp c d'"), none);
+        assert_eq!(actions(r"echo a\; rm b"), none);
+        assert_eq!(actions("echo \"line 1\nrm x\""), none);
+        assert_eq!(actions(r#"echo "it's"; rm b"#), ["removed"]);
+        assert_eq!(actions(r#"echo "a \" ; rm b""#), none);
+        assert_eq!(actions(r"echo 'a\'; rm b"), ["removed"]);
+        // Real separators next to quotes still count.
+        assert_eq!(actions(r#"echo "a";rm b"#), ["removed"]);
+        assert_eq!(actions(r"printf '%s\n' x && cp a b"), ["copied"]);
+        assert_eq!(actions("echo 'a'|mv a b"), ["moved"]);
+        // An unclosed quote runs to the end of the line, as bash reads it.
+        assert_eq!(actions(r#"echo "a; rm b"#), none);
+    }
+
+    /// Same rule in "How to reproduce": a quoted `cd` doesn't move the
+    /// shell, so the next command needs no `cd` of its own.
+    #[test]
+    fn reproduce_reads_quotes_too() {
+        let commands = vec![
+            command(1, r#"echo "now; cd /tmp" >> notes.txt"#, "/w", 0, Some(0)),
+            command(2, "touch a", "/w", 1, Some(1)),
+        ];
+        let session = Session {
+            id: "20261021-160000-q".into(),
+            dir: PathBuf::from("/data/sessions/20261021-160000-q"),
+            meta: meta(false),
+            entries: commands.into_iter().map(Entry::Command).collect(),
+            warnings: Vec::new(),
+            redaction: nothing_found(),
+        };
+        let md = render(&session, UtcOffset::UTC);
+        assert!(!md.contains("## Files touched"), "{md}");
+        let script = md.split("## How to reproduce").nth(1).unwrap();
+        assert_eq!(script.matches("cd /w").count(), 1, "{script}");
+        assert!(script.contains("touch a"), "{script}");
+    }
+
+    /// What "What failed" says after a failure, for each kind of next try.
+    #[test]
+    fn retry_linking_in_what_failed() {
+        let ended = |n: usize, cmd: &str, code: i32| {
+            let mut c = command(n, cmd, "/w", n as i64, Some(n as i64));
+            c.exit_code = Some(code);
+            c
+        };
+        let said = |commands: &[Command]| {
+            let refs: Vec<&Command> = commands.iter().collect();
+            let mut md = String::new();
+            what_failed(&mut md, &refs);
+            md
+        };
+
+        // The next try with the same program, within RETRY_WINDOW: linked
+        // with its result. `sudo` doesn't count as the program.
+        let md = said(&[
+            ended(1, "sudo dnf install vim", 1),
+            ended(2, "ls", 0),
+            ended(3, "dnf install vim", 0),
+        ]);
+        assert!(
+            md.contains("Tried again in **#3** (`dnf install vim`): it worked."),
+            "{md}"
+        );
+        // A retry that failed, was stopped or never finished says so.
+        for (retry, outcome) in [
+            (ended(2, "make", 2), "it ended with exit 2."),
+            (ended(2, "make", 130), "it ended with Ctrl-C (130)."),
+            (
+                command(2, "make", "/w", 2, None),
+                "it ended with never finished.",
+            ),
+        ] {
+            let md = said(&[ended(1, "make", 2), retry]);
+            let want = format!("Tried again in **#2** (`make`): {outcome}");
+            assert!(md.contains(&want), "{md}");
+        }
+        // Ctrl-C counts as something to try again too.
+        let md = said(&[ended(1, "ping host", 130), ended(2, "ping -c1 host", 0)]);
+        assert!(
+            md.contains("**#1**") && md.contains("Tried again in **#2**"),
+            "{md}"
+        );
+
+        // Exactly RETRY_WINDOW commands later is still a retry; one more is
+        // likely a new task, and then nothing is said.
+        let far = |gap: usize| {
+            let mut commands = vec![ended(1, "make", 2)];
+            commands.extend((2..1 + gap).map(|n| ended(n, "ls", 0)));
+            commands.push(ended(1 + gap, "make", 0));
+            said(&commands)
+        };
+        assert!(far(RETRY_WINDOW).contains("Tried again in **#6**"));
+        let md = far(RETRY_WINDOW + 1);
+        assert!(
+            !md.contains("Tried again") && !md.contains("not run again"),
+            "{md}"
+        );
+
+        // Never again: said plainly.
+        let md = said(&[ended(1, "make", 2), ended(2, "ls", 0)]);
+        assert!(md.contains("`make` was not run again."), "{md}");
+        // By program name only (known limit): a typo isn't linked to the
+        // corrected command, and another `git` subcommand is.
+        let md = said(&[ended(1, "gti status", 127), ended(2, "git status", 0)]);
+        assert!(md.contains("`gti` was not run again."), "{md}");
+        let md = said(&[ended(1, "git push", 1), ended(2, "git pull", 0)]);
+        assert!(md.contains("Tried again in **#2** (`git pull`)"), "{md}");
+        // Only later commands count; a success isn't listed at all.
+        let md = said(&[ended(1, "make", 0), ended(2, "make", 2)]);
+        assert!(
+            !md.contains("**#1**") && md.contains("`make` was not run again."),
+            "{md}"
+        );
     }
 
     #[test]
@@ -887,5 +1406,35 @@ mod tests {
         let mut md = String::new();
         fenced(&mut md, "text", ["```", "x"].into_iter());
         assert!(md.starts_with("````text\n"));
+    }
+}
+
+#[cfg(test)]
+mod prop_tests {
+    //! Property tests, see docs/testing-properties.md.
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// The parts are the line cut at single separator characters:
+        /// nothing is lost or invented, whatever the quotes.
+        #[test]
+        fn split_parts_cover_the_whole_line(cmd in "[a-z \"'\\\\;&|\n€]{0,40}") {
+            let parts = split_unquoted(&cmd);
+            let kept: usize = parts.iter().map(|p| p.len()).sum();
+            prop_assert_eq!(kept + parts.len() - 1, cmd.len());
+            for p in &parts {
+                prop_assert!(cmd.contains(p));
+            }
+        }
+
+        /// Whatever is inside single quotes is text, never a command.
+        #[test]
+        fn single_quoted_text_is_never_a_command(text in "[a-z \"\\\\;&|\n]{0,40}") {
+            let cmd = format!("echo '{text}'");
+            prop_assert_eq!(command_parts(&cmd).collect::<Vec<_>>(), ["echo"]);
+        }
     }
 }

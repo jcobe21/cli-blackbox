@@ -1,0 +1,18 @@
+---
+source: src/view/show.rs
+expression: "render(&sample(true), opts)"
+---
+Checkout API test fails
+lab-pc · 2026-10-21 13:48 · 1h 02m · 4 commands, 1 failed
+
+       in /home/user/fpga
++00:20  1m 15s  ✗ 2  make sim
+         │ compiling unit_1.vhd
+         │ [… 58 similar lines …]
+         │ compiling unit_60.vhd
+         │ tb.vhd:42: error: 'clk' is not declared
+       in /tmp
++03:20     30s  ⚡    sleep 100
+
+Long output was trimmed; `bbx show <id> --cmd <N>` prints all of one command's.
+Full account: bbx report 20261021-134840-checkout-api-test-fails

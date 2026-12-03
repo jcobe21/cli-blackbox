@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use clap_complete::Shell;
 
 const LONG_ABOUT: &str = "\
 A flight recorder for technical terminal sessions.
@@ -21,7 +22,10 @@ const AFTER_LONG_HELP: &str = "\
 Quick start:
   bbx start \"api timeout test\"    record a session; type `exit` to stop
   bbx start --track-files \"fix\"   ...and save the changes made to files
+  bbx note swapped the cable      inside a session: add a note
+  bbx attach scope.png            inside a session: keep a copy of a file
   bbx list                        see your recorded sessions
+  bbx show last                   the timeline of the latest session
   bbx report <id>                 write report.md, a readable account
   bbx report last                 ...of the most recent session
 
@@ -30,13 +34,14 @@ Sessions are kept in ~/.local/share/cli-blackbox/sessions/<id>/:
   events.jsonl   one line per event (command started, finished, ...)
   output.raw     the terminal output exactly as you saw it
   diffs/         with --track-files: the changes made to files
+  attachments/   files added with `bbx attach`
   report.md      written by `bbx report`
 
 Environment:
-  BBX_DATA_DIR     keep sessions in $BBX_DATA_DIR/sessions/ instead
-  BBX_SESSION_ID   set inside a recording; bbx refuses to nest recordings
-
-`note`, `attach` and `show` are planned and not implemented yet.";
+  BBX_DATA_DIR         keep sessions in $BBX_DATA_DIR/sessions/ instead
+  BBX_SESSION_ID       set inside a recording; bbx refuses to nest recordings
+  BBX_SESSION_SOCKET   set inside a recording; where `bbx note` and
+                       `bbx attach` reach the recorder";
 
 const START_LONG_ABOUT: &str = "\
 Start a recorded bash session.
@@ -93,6 +98,62 @@ Columns:
 A `?` means part of the session's files is damaged. The session is still
 listed so you can look at what was saved.";
 
+const SESSION_ID_HELP: &str = "\
+Session id as printed by `bbx list`, an unambiguous start of one \
+(e.g. 20261022-14), or `last` for the most recent.";
+
+const SHOW_LONG_ABOUT: &str = "\
+Show the timeline of a session in the terminal.
+
+One line per command: time since the start (+00:12), how long it took,
+its status and the command line. The folder is printed when it changes.
+Notes (\u{1F4DD}) and attachments (\u{1F4CE}) appear in order, and in
+--track-files recordings the files each command changed are listed under it.
+
+Status:
+  \u{2713}      succeeded
+  \u{2717} N    failed with exit status N
+  \u{26A1}      interrupted with Ctrl-C
+  \u{2026}      never finished (still running, or the recording was cut off)
+
+Works on sessions that are still recording or were cut off.
+Colour is used only when writing to a terminal and NO_COLOR is not set.";
+
+const SHOW_AFTER_LONG_HELP: &str = "\
+Examples:
+  bbx show last                 timeline of the latest session
+  bbx show 20261022-14 -o       ...with each command's output
+  bbx show last --failed        only what failed, with its output
+  bbx show last --cmd 3         everything command 3 printed, cleaned up
+  bbx show last --cmd 3 | less";
+
+const RM_LONG_ABOUT: &str = "\
+Delete recorded sessions, including their output, diffs and attachments.
+
+Asks for confirmation on a terminal; use --yes to skip it (needed in
+scripts). This cannot be undone.
+
+A session that is still recording is refused when it is the one you are
+inside (BBX_SESSION_ID). A session without an end record may be recording
+in another terminal or may have been cut off; bbx cannot tell which, so it
+warns before deleting it.";
+
+const RM_AFTER_LONG_HELP: &str = "\
+Examples:
+  bbx rm 20261022-143000-fix-nginx
+  bbx rm 20261022-14 --yes
+  bbx rm last";
+
+const COMPLETIONS_LONG_ABOUT: &str = "\
+Print a shell completion script to standard output.
+
+Install it once, then restart the shell:
+  bash:        bbx completions bash > ~/.local/share/bash-completion/completions/bbx
+  zsh:         bbx completions zsh > ~/.zfunc/_bbx   (with ~/.zfunc in your fpath)
+  fish:        bbx completions fish > ~/.config/fish/completions/bbx.fish
+  elvish:      bbx completions elvish > ~/.config/elvish/lib/bbx.elv
+  powershell:  bbx completions powershell >> $PROFILE";
+
 const REPORT_LONG_ABOUT: &str = "\
 Write a readable Markdown report of a session.
 
@@ -109,8 +170,77 @@ full-screen programs (nano, vi, less) are noted instead of shown. Long
 output is trimmed to its start, the lines that look like errors or
 warnings, and its end; the full output stays in output.raw.
 
-The report is made on this machine, without an LLM, and is not redacted:
-it contains everything that was on screen. Check it before sharing.";
+The report is made on this machine, without an LLM.
+
+Secrets are redacted: tokens and keys in known formats (GitHub, GitLab,
+Slack, Stripe, Google, AWS, OpenAI, Anthropic, npm, JWTs, private key
+blocks), passwords in URLs, command lines (mysql -p..., sshpass -p,
+--password ...) and ~/.netrc, values of password=, token=, secret=,
+api_key=, Authorization: headers and the like, and random-looking
+strings right after a word like key or token. Each is replaced with
+[REDACTED:<rule>], and the report says how many were replaced by which
+rule. Emails, IP addresses, host names, git hashes and UUIDs are kept.
+The rules can miss a secret with no known format or name: check the
+report before sharing.
+
+Only report.md is redacted. events.jsonl, output.raw and diffs/ keep
+everything exactly as recorded, so nothing is lost; don't share those.";
+
+const NO_REDACT_LONG_HELP: &str = "\
+Don't redact secrets: the report shows everything that was on screen,
+passwords and tokens included. It says so at the top.";
+
+const REDACT_PII_LONG_HELP: &str = "\
+Also redact email addresses and IPv4 addresses (127.x and 0.0.0.0 are
+kept). Host names are always kept.";
+
+const NOTE_LONG_ABOUT: &str = "\
+Add a note to the running session.
+
+Run it inside a recorded shell to say what you just tried, saw or decided.
+The note goes into the timeline between the commands around it, and into
+the report. It prints nothing when it works.
+
+Quotes are optional: the words are joined with spaces. Quote the note if it
+has characters the shell would interpret (; | & > $ ! ' \"). A note that
+starts with `-` goes after `--`. With `-` alone, the note is read from
+stdin (up to 64 KiB).
+
+Forgot to note something? `--session last` adds it to the most recent
+finished session, after its end.";
+
+const NOTE_AFTER_LONG_HELP: &str = "\
+Examples:
+  bbx note restarted the db, now tests pass
+  bbx note \"rebooted the board; error is gone\"
+  bbx note -- -v made no difference
+  dmesg | tail -3 | bbx note -
+  bbx note --session last \"root cause: loose cable\"";
+
+const ATTACH_LONG_ABOUT: &str = "\
+Copy a file into the running session.
+
+The copy goes to the session's attachments/ folder (a file with the same
+name becomes name-2.ext, ...), and the timeline and report say where it
+came from. Take a scope capture, a log or a config as it was right then:
+later changes to the original don't affect the copy.
+
+Refused: folders (pack them with tar first), devices and pipes, files over
+--max-size (50M by default), and, unless --force, files that look like
+they hold secrets, by the same rules as `bbx start --track-files`:
+  - anything in a .ssh, .gnupg, .password-store, .aws or .kube folder;
+  - .env*, .netrc, .pgpass, id_*, *.key, *_key, *.pem, *.p12, *.pfx, *.kdbx;
+  - names containing secret, password, passwd, token or credential;
+  - /etc/shadow and /etc/gshadow.
+
+It prints nothing when it works. `--session last` adds the file to the
+most recent finished session instead.";
+
+const ATTACH_AFTER_LONG_HELP: &str = "\
+Examples:
+  bbx attach ./scope_capture.png
+  bbx attach --max-size 200M /var/log/deploy.log
+  bbx attach --session last ~/Downloads/datasheet.pdf";
 
 /// A flight recorder for technical terminal sessions.
 #[derive(Debug, Parser)]
@@ -138,33 +268,123 @@ pub enum Command {
         #[arg(long, long_help = TRACK_FILES_LONG_HELP)]
         track_files: bool,
     },
-    /// Add a note to the running session [not implemented yet].
+    /// Add a note to the running session.
+    #[command(long_about = NOTE_LONG_ABOUT, after_long_help = NOTE_AFTER_LONG_HELP)]
     Note {
-        /// Free-form text to record.
-        text: String,
+        /// The note; several words are joined with spaces. `-` reads it from stdin.
+        #[arg(required = true, num_args = 1.., value_name = "TEXT")]
+        text: Vec<String>,
+        /// Add it to a finished session instead: an id from `bbx list`, or `last`.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
     },
-    /// Copy a file into the running session [not implemented yet].
+    /// Copy a file into the running session.
+    #[command(long_about = ATTACH_LONG_ABOUT, after_long_help = ATTACH_AFTER_LONG_HELP)]
     Attach {
         /// File to attach.
         path: PathBuf,
+        /// Attach it even if it looks like it holds secrets.
+        #[arg(long)]
+        force: bool,
+        /// Largest file accepted, e.g. 200M or 1G.
+        #[arg(long, value_name = "SIZE", default_value = "50M", value_parser = parse_size)]
+        max_size: u64,
+        /// Add it to a finished session instead: an id from `bbx list`, or `last`.
+        #[arg(long, value_name = "ID")]
+        session: Option<String>,
     },
     /// List recorded sessions.
     #[command(long_about = LIST_LONG_ABOUT)]
-    List,
-    /// Show the timeline of a session [not implemented yet].
+    List {
+        /// Print JSON (an array of sessions) instead of a table, for scripts.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the timeline of a session.
+    #[command(long_about = SHOW_LONG_ABOUT, after_long_help = SHOW_AFTER_LONG_HELP)]
     Show {
-        /// Session id (as printed by `bbx list`).
+        #[arg(help = "Session id, unique id prefix or `last`", long_help = SESSION_ID_HELP)]
         id: String,
+        /// Also print each command's output.
+        #[arg(short, long, conflicts_with = "cmd")]
+        output: bool,
+        /// Only failed, interrupted and unfinished commands, with their output.
+        #[arg(long, conflicts_with = "cmd")]
+        failed: bool,
+        /// Print the full cleaned output of command number N and nothing else.
+        #[arg(long, value_name = "N")]
+        cmd: Option<usize>,
+        /// When to use colour.
+        #[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
+        color: ColorChoice,
+    },
+    /// Delete recorded sessions.
+    #[command(long_about = RM_LONG_ABOUT, after_long_help = RM_AFTER_LONG_HELP)]
+    Rm {
+        #[arg(required = true, help = "Session ids, unique id prefixes or `last`", long_help = SESSION_ID_HELP)]
+        ids: Vec<String>,
+        /// Don't ask for confirmation.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Print a shell completion script.
+    #[command(long_about = COMPLETIONS_LONG_ABOUT)]
+    Completions {
+        /// Shell to generate the script for.
+        #[arg(value_enum)]
+        shell: Shell,
     },
     /// Write a readable Markdown report of a session.
     #[command(long_about = REPORT_LONG_ABOUT)]
     Report {
-        /// Session id (as printed by `bbx list`), or `last` for the most recent.
+        #[arg(help = "Session id, unique id prefix or `last`", long_help = SESSION_ID_HELP)]
         id: String,
         /// Also have an LLM write up the report [not implemented yet].
         #[arg(long, value_enum)]
         llm: Option<LlmChoice>,
+        /// Show secrets as recorded instead of redacting them.
+        #[arg(long, long_help = NO_REDACT_LONG_HELP)]
+        no_redact: bool,
+        /// Also redact email and IPv4 addresses.
+        #[arg(long, long_help = REDACT_PII_LONG_HELP, conflicts_with = "no_redact")]
+        redact_pii: bool,
     },
+}
+
+/// When `bbx show` uses colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ColorChoice {
+    /// Only when writing to a terminal and NO_COLOR is not set.
+    Auto,
+    Always,
+    Never,
+}
+
+/// `--max-size`: bytes, or a number with K, M or G (powers of 1024; `MiB`
+/// and `MB` are read the same), so the limit is easy to type.
+fn parse_size(text: &str) -> Result<u64, String> {
+    let lower = text.trim().to_ascii_lowercase();
+    let digits_end = lower
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(lower.len());
+    let (number, unit) = lower.split_at(digits_end);
+    let shift = match unit.trim() {
+        "" | "b" => 0,
+        "k" | "kb" | "kib" => 10,
+        "m" | "mb" | "mib" => 20,
+        "g" | "gb" | "gib" => 30,
+        _ => return Err(format!("`{text}` is not a size; try 50M or 1G")),
+    };
+    let number: u64 = number
+        .parse()
+        .map_err(|_| format!("`{text}` is not a size; try 50M or 1G"))?;
+    let bytes = number
+        .checked_mul(1 << shift)
+        .ok_or_else(|| format!("`{text}` is too large"))?;
+    if bytes == 0 {
+        return Err("the size must be more than 0".into());
+    }
+    Ok(bytes)
 }
 
 /// LLM providers that can enrich a report.
@@ -212,13 +432,93 @@ mod tests {
         insta::assert_snapshot!("start_short_help", help(&["bbx", "start", "-h"]));
         insta::assert_snapshot!("start_long_help", help(&["bbx", "start", "--help"]));
         insta::assert_snapshot!("list_long_help", help(&["bbx", "list", "--help"]));
+        insta::assert_snapshot!("show_long_help", help(&["bbx", "show", "--help"]));
+        insta::assert_snapshot!("rm_long_help", help(&["bbx", "rm", "--help"]));
+        insta::assert_snapshot!(
+            "completions_long_help",
+            help(&["bbx", "completions", "--help"])
+        );
+        insta::assert_snapshot!("note_long_help", help(&["bbx", "note", "--help"]));
+        insta::assert_snapshot!("attach_long_help", help(&["bbx", "attach", "--help"]));
+        insta::assert_snapshot!("report_long_help", help(&["bbx", "report", "--help"]));
+    }
+
+    #[test]
+    fn note_words_are_kept_apart_from_options() {
+        let cli = Cli::try_parse_from(["bbx", "note", "fixed", "it", "--session", "last"]).unwrap();
+        match cli.command {
+            Command::Note { text, session } => {
+                assert_eq!(text, ["fixed", "it"]);
+                assert_eq!(session.as_deref(), Some("last"));
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let cli = Cli::try_parse_from(["bbx", "note", "-"]).unwrap();
+        assert!(matches!(cli.command, Command::Note { text, .. } if text == ["-"]));
+        assert!(Cli::try_parse_from(["bbx", "note"]).is_err());
+    }
+
+    #[test]
+    fn attach_defaults_to_a_50_mib_limit() {
+        let cli = Cli::try_parse_from(["bbx", "attach", "x.png"]).unwrap();
+        match cli.command {
+            Command::Attach {
+                path,
+                force,
+                max_size,
+                session,
+            } => {
+                assert_eq!(path, PathBuf::from("x.png"));
+                assert!(!force);
+                assert_eq!(max_size, 50 * 1024 * 1024);
+                assert!(session.is_none());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sizes_take_binary_units() {
+        assert_eq!(parse_size("1048576"), Ok(1 << 20));
+        assert_eq!(parse_size("200M"), Ok(200 << 20));
+        assert_eq!(parse_size("200MiB"), Ok(200 << 20));
+        assert_eq!(parse_size("1g"), Ok(1 << 30));
+        assert_eq!(parse_size("512 KB"), Ok(512 << 10));
+        assert!(parse_size("0").is_err());
+        assert!(parse_size("M").is_err());
+        assert!(parse_size("1.5G").is_err());
+        assert!(parse_size("12T").is_err());
+        assert!(parse_size("99999999999999999G").is_err());
+    }
+
+    #[test]
+    fn report_redacts_unless_told_not_to() {
+        let parse = |args: &[&str]| match Cli::try_parse_from(args).unwrap().command {
+            Command::Report {
+                no_redact,
+                redact_pii,
+                ..
+            } => (no_redact, redact_pii),
+            other => panic!("unexpected command: {other:?}"),
+        };
+        assert_eq!(parse(&["bbx", "report", "x"]), (false, false));
+        assert_eq!(parse(&["bbx", "report", "x", "--no-redact"]), (true, false));
+        assert_eq!(
+            parse(&["bbx", "report", "x", "--redact-pii"]),
+            (false, true)
+        );
+        let both = Cli::try_parse_from(["bbx", "report", "x", "--no-redact", "--redact-pii"]);
+        assert_eq!(
+            both.unwrap_err().kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
     }
 
     #[test]
     fn report_parses_llm_flag() {
         let cli = Cli::try_parse_from(["bbx", "report", "abc", "--llm", "ollama"]).unwrap();
         match cli.command {
-            Command::Report { id, llm } => {
+            Command::Report { id, llm, .. } => {
                 assert_eq!(id, "abc");
                 assert_eq!(llm, Some(LlmChoice::Ollama));
             }
