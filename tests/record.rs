@@ -449,8 +449,122 @@ fn being_killed_ends_the_session_cleanly() {
         !events.iter().any(|e| e["type"] == "command"),
         "{events:#?}"
     );
+    assert_eq!(command_starts(&events), ["sleep 60"], "{events:#?}");
     let meta = fs::read_to_string(s.session_dir().unwrap().join("meta.json")).unwrap();
     assert!(meta.contains("ended_at"));
+}
+
+/// Stopped while idle at the prompt: nothing was running, so nothing is
+/// left "never finished" (the shell's EXIT trap runs at the prompt, QA-01).
+#[test]
+fn being_killed_at_the_prompt_leaves_no_phantom_command() {
+    let mut s = Recorded::start("e2e sigterm idle", "");
+    s.type_line("echo a");
+    s.wait_for_command("echo a");
+    s.wait_for_prompts(2);
+    let pid = s.child.process_id().unwrap().to_string();
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    s.wait_for_exit();
+
+    let events = s.events();
+    assert_eq!(events.last().unwrap()["type"], "session_end", "{events:#?}");
+    assert_eq!(command_starts(&events), ["echo a"], "{events:#?}");
+}
+
+/// QA-01: Ctrl-D at the prompt ends the session like `exit`, without a
+/// "never finished" copy of the previous command in the log or the report.
+#[test]
+fn ctrl_d_ends_the_session_without_a_phantom_command() {
+    let mut s = Recorded::start("e2e ctrl-d", "");
+    s.type_line("echo ok");
+    s.wait_for_command("echo ok");
+    s.wait_for_prompts(2);
+    s.type_keys("\x04");
+    assert_eq!(s.wait_for_exit(), 0);
+
+    let events = s.events();
+    assert_eq!(command_starts(&events), ["echo ok"], "{events:#?}");
+    assert_eq!(commands(&events), [("echo ok".into(), 0.into())]);
+    let last = events.last().unwrap();
+    assert_eq!(
+        (&last["type"], &last["exit_code"]),
+        (&"session_end".into(), &0.into())
+    );
+
+    s.outside().args(["report", "last"]).assert().success();
+    let report = fs::read_to_string(s.session_dir().unwrap().join("report.md")).unwrap();
+    assert!(!report.contains("never finished"), "{report}");
+}
+
+/// Ctrl-D as the very first key, or right after a Ctrl-C at the prompt:
+/// no command at all (it used to log the rcfile's last line).
+#[test]
+fn ctrl_d_at_the_first_prompt_records_nothing() {
+    for ctrl_c_first in [false, true] {
+        let mut s = Recorded::start("e2e ctrl-d first", "");
+        s.wait_for_prompts(1);
+        if ctrl_c_first {
+            s.type_keys("\x03");
+            s.wait_for_prompts(2);
+        }
+        s.type_keys("\x04");
+        // As in plain bash, Ctrl-D passes on the last status: 130 after Ctrl-C.
+        assert_eq!(s.wait_for_exit(), if ctrl_c_first { 130 } else { 0 });
+        let events = s.events();
+        assert!(command_starts(&events).is_empty(), "{events:#?}");
+        assert_eq!(events.last().unwrap()["type"], "session_end");
+    }
+}
+
+/// The hooks tell a typed line from Ctrl-D with a part of `PS0`. The user's
+/// own `PS0` must still work, also when changed inside the session, and
+/// with `shopt -u promptvars` (PS0 printed as is) our part must not show.
+#[test]
+fn the_users_ps0_still_works_and_ours_never_shows() {
+    let mut s = Recorded::start("e2e ps0", "set -u\nPS0='[$((6*7))]'\n");
+    s.type_line("echo one");
+    s.wait_for_command("echo one");
+    assert!(s.screen().contains("[42]"), "{}", s.screen());
+
+    s.type_line("PS0='[$((7*8))]'");
+    s.wait_for_command("PS0='[$((7*8))]'");
+    s.type_line("echo two");
+    s.wait_for_command("echo two");
+    assert!(s.screen().contains("[56]"), "{}", s.screen());
+
+    s.type_line("shopt -u promptvars");
+    s.wait_for_command("shopt -u promptvars");
+    s.type_line("echo three");
+    s.wait_for_command("echo three");
+    s.type_line("exit");
+    assert_eq!(s.wait_for_exit(), 0);
+
+    assert!(!s.screen().contains("__bbx"), "{}", s.screen());
+    let events = s.events();
+    assert_eq!(
+        command_starts(&events),
+        [
+            "echo one",
+            "PS0='[$((7*8))]'",
+            "echo two",
+            "shopt -u promptvars",
+            "echo three",
+            "exit"
+        ],
+        "{events:#?}"
+    );
+}
+
+fn command_starts(events: &[Value]) -> Vec<&str> {
+    events
+        .iter()
+        .filter(|e| e["type"] == "command_start")
+        .map(|e| e["cmd"].as_str().unwrap())
+        .collect()
 }
 
 fn commands(events: &[Value]) -> Vec<(String, Value)> {
