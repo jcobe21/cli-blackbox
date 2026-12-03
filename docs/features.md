@@ -147,6 +147,7 @@ and `bbx list` keep everything. Design and reasons: [ADR 006](decisions/006-reda
 | Unfinished sessions marked `unfinished` | ✅ |
 | Damaged sessions still listed, with `?` | ✅ |
 | Friendly message when there are no sessions | ✅ |
+| Control characters in titles, notes, names and commands are written out (`\e`, `\x07`) in `list`, `show` and `report.md`, so they can't drive the terminal | ✅ |
 
 ## Installation
 
