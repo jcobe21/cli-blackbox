@@ -11,13 +11,13 @@ or `python3 scripts/qa/t02_signals.py <scenario>`). They test `target/release/bb
 
 | ID | Severity | Summary |
 |---|---|---|
-| QA-01 | major | Ctrl-D at the prompt records a phantom, never-finished copy of the previous command |
+| QA-01 | major | Ctrl-D at the prompt records a phantom, never-finished copy of the previous command (fixed 2026-12-03, `PS0` flag, ADR 002) |
 | QA-02 | major | `PROMPT_COMMAND` or `DEBUG` trap changed inside the session silently breaks recording, sometimes with wrong data |
 | QA-03 | minor | A command line over about 64 KiB is not recorded, and the marker (with the secret nonce) leaks into `output.raw` |
 | QA-04 | minor | `bbx` panics (exit 101) when its stderr is unwritable, e.g. when the terminal goes away |
 | QA-05 | minor | `exec bash` silently ends recording of commands, without warning |
 | QA-06 | minor | `--track-files` stores a sensitive file's content when it is copied under a harmless name |
-| QA-07 | minor | One garbage line in the middle of `events.jsonl` makes `bbx report` fail completely |
+| QA-07 | minor | One garbage line in the middle of `events.jsonl` makes `bbx report` fail completely (fixed 2026-12-03: skipped with a warning) |
 | QA-08 | cosmetic | Empty title gives an empty `# ` heading; the 3.7 ms overhead claim in `features.md` is stale |
 
 ### QA-01 (major): Ctrl-D records a phantom command

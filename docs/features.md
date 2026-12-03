@@ -16,11 +16,11 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | `bbx start --track-files "<title>"` | ✅ | Also saves the changes commands make to the files they name (see below). Off by default. |
 | `-h` / `--help` | ✅ | `-h` is a summary; `--help` adds a quick start, where sessions are kept and the environment variables. `bbx <command> --help` (or `bbx help <command>`) explains each command; `bbx start --help` lists exactly which files are never read. Unimplemented commands are marked as such. |
 | `bbx list` | ✅ | One row per session: id, start time, duration, number of commands (the closing `exit` isn't counted), title. |
-| `bbx show <id\|last\|prefix>` | ✅ | Timeline in the terminal: relative time, duration, ✓/✗ exit code, cwd changes, notes, attachments, file changes. `-o/--output` adds cleaned and trimmed output, `--failed` shows only failures, `--cmd N` shows one command's full output (same numbering as `report`). Colour only on a TTY, honours `NO_COLOR`, `--color auto\|always\|never`. Works on unfinished sessions and on a cut-off last line; a bad line in the middle of `events.jsonl` stops it (see limits). Not redacted. |
+| `bbx show <id\|last\|prefix>` | ✅ | Timeline in the terminal: relative time, duration, ✓/✗ exit code, cwd changes, notes, attachments, file changes. `-o/--output` adds cleaned and trimmed output, `--failed` shows only failures, `--cmd N` shows one command's full output (same numbering as `report`). Colour only on a TTY, honours `NO_COLOR`, `--color auto\|always\|never`. Works on unfinished sessions, on a cut-off last line and on damaged lines in the middle of `events.jsonl` (skipped, with a warning on stderr; QA-07, fixed 2026-12-03). Not redacted. |
 | `bbx rm <id\|last>…` | ✅ | Deletes sessions. Asks on a TTY unless `-y`. Refuses a session that is being recorded, in this terminal or another one (since 2026-11-27), and anything outside the sessions folder (`..`, absolute paths, symlinks). |
 | `bbx completions <shell>` | ✅ | Prints shell completions (bash, zsh, fish, …). |
 | `bbx list --json` | ✅ | Machine-readable list with stable fields: `id, path, title, host, started_at, ended_at, duration_secs, commands`. |
-| Session ids | ✅ | `report`, `show` and `rm` accept a full id, `last`, or a unique prefix. An ambiguous prefix lists the matches. |
+| Session ids | ✅ | `report`, `show` and `rm` accept a full id, `last`, or a unique prefix. An ambiguous prefix lists the matches. `last` is the session that started last, by `started_at` in `meta.json` (before 2026-12-03 ids were compared as text, so `-10` lost to `-9`). |
 | `bbx note <text>` | ✅ | From inside a session: adds a note, logged in order between the commands around it. `-` reads it from stdin (up to 64 KiB). Prints nothing on success. |
 | `bbx attach <path>` | ✅ | From inside a session: copies a file into `attachments/` under a safe, unique name (`scope-2.png`). Refuses folders, devices, files over `--max-size` (default 50M) and, unless `--force`, files that look like secrets (same rules as `--track-files`). |
 | `--session <id\|last>` on `note`/`attach` | ✅ | Adds a note or file to a finished or killed session after the fact. Refuses a session that is still recording. |
@@ -39,7 +39,8 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | The exact output of each command (byte range in `output.raw`, colors included) | ✅ |
 | Commands that fail (`false` → 1, `ls /missing` → 2, functions returning 7…) | ✅ |
 | Ctrl-C on a running command: recorded with exit code 130, recording continues | ✅ |
-| `exit 3` / Ctrl-D: session ends, `bbx` exits with the shell's code | ✅ |
+| `exit 3` / Ctrl-D: session ends, `bbx` exits with the shell's code; Ctrl-D adds no command (QA-01, fixed 2026-12-03) | ✅ |
+| Your own `PS0` keeps working (bbx appends an invisible part to it, ADR 002) | ✅ |
 | Multi-line commands (heredocs) and Unicode, kept verbatim | ✅ |
 | Compound lines: `a && b; c`, pipelines, aliases | ✅ / 🔎 |
 | Function definitions and subshells `( … )`, with their exit code (output not attributed, see limits) | ✅ |
@@ -141,9 +142,9 @@ and `bbx list` keep everything. Design and reasons: [ADR 006](decisions/006-reda
 
 | Feature | Status |
 |---|---|
-| Sessions oldest first, aligned columns, local start time | ✅ |
+| Sessions oldest first (by start time), aligned columns, local start time | ✅ |
 | Unfinished sessions marked `unfinished` | ✅ |
-| Damaged sessions still listed, with `?` | ✅ |
+| Damaged sessions still listed, with `?` where `meta.json` or the log can't be read | ✅ |
 | Friendly message when there are no sessions | ✅ |
 
 ## Installation
@@ -184,10 +185,12 @@ and `bbx list` keep everything. Design and reasons: [ADR 006](decisions/006-reda
   `public key:` or `signing key:` followed by a hash, a UUID after `session id`,
   `password = getpass()` in code. The session id keeps a token typed in the
   title (lowercased, cut). Check the report before sharing.
-- **Ctrl-D at the prompt** records a phantom "never finished" copy of the last
-  command (QA-01, open). `exit` doesn't.
-- **A bad line in the middle of `events.jsonl`** makes `bbx show` and
-  `bbx report` fail with the line number; a cut-off last line is fine (QA-07).
+- **Ctrl-D at the prompt** still records a phantom "never finished" copy of the
+  last command after `shopt -u promptvars`, or on bash older than 4.4: the fix
+  (QA-01) relies on `PS0` being expanded (ADR 002).
+- **A damaged line in the middle of `events.jsonl`** is skipped with a warning
+  by `show` and `report` (QA-07); what it held (a command, a note) is missing
+  from the timeline.
 - **The report's cleaner is not a full terminal:** no line wrapping, wide
   characters count as one column, and absolute cursor moves outside full-screen
   programs are approximate.
