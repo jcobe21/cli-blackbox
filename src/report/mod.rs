@@ -131,6 +131,7 @@ pub fn write(
     if let Some(redactor) = redactor {
         redact(&mut loaded, redactor);
     }
+    escape_controls(&mut loaded);
     let markdown = template::render(&loaded, local);
     let path = session.path.join(REPORT_FILE);
     let tmp = session.path.join(format!("{REPORT_FILE}.tmp"));
@@ -199,6 +200,64 @@ pub fn redact(session: &mut Session, redactor: Redactor) {
         scope: redactor.scope(),
         findings: found,
     };
+}
+
+/// Writes out the control characters in every text of a loaded session
+/// that isn't command output (already cleaned): title, host, user, shell,
+/// folders, commands, notes, attachment and file paths, diffs and warnings.
+/// A raw ESC or BEL in `report.md` would drive the terminal of whoever
+/// `cat`s it. Run after [`redact`], which must see the text as recorded.
+/// Line breaks are kept where a text may span lines (commands, notes,
+/// diffs), tabs everywhere.
+pub fn escape_controls(session: &mut Session) {
+    use crate::view::{escape_controls as one_line, escape_controls_keep_lines as lines};
+    use std::borrow::Cow;
+    fn set(text: &mut String, f: fn(&str) -> Cow<'_, str>) {
+        let escaped = match f(text) {
+            Cow::Owned(escaped) => Some(escaped),
+            Cow::Borrowed(_) => None,
+        };
+        if let Some(escaped) = escaped {
+            *text = escaped;
+        }
+    }
+    let meta = &mut session.meta;
+    for field in [
+        &mut meta.title,
+        &mut meta.host,
+        &mut meta.user,
+        &mut meta.shell,
+        &mut meta.cwd,
+    ] {
+        set(field, one_line);
+    }
+    for warning in &mut session.warnings {
+        set(warning, lines);
+    }
+    for entry in &mut session.entries {
+        match entry {
+            Entry::Command(c) => {
+                set(&mut c.cmd, lines);
+                set(&mut c.cwd, one_line);
+                for f in &mut c.files {
+                    set(&mut f.path, one_line);
+                }
+                if let Some((path, text)) = &mut c.diff {
+                    set(path, one_line);
+                    set(text, lines);
+                }
+            }
+            Entry::Note { text, .. } => set(text, lines),
+            Entry::Attachment {
+                original_path,
+                stored_as,
+                ..
+            } => {
+                set(original_path, one_line);
+                set(stored_as, one_line);
+            }
+        }
+    }
 }
 
 /// Reads a session directory into a [`Session`].
@@ -648,6 +707,50 @@ mod tests {
         fs::write(&temp_report, "half").unwrap();
         write(&session, UtcOffset::UTC, None).unwrap();
         assert!(!temp_report.exists());
+    }
+
+    /// Control characters in a title, note, attachment name or command
+    /// (a crafted or hand-edited session) end up written out in
+    /// `report.md`, never raw: `cat report.md` must not drive the terminal.
+    #[test]
+    fn control_characters_never_reach_the_report_raw() {
+        let (_tmp, session) = session_with(
+            &[
+                r#"{"schema_version":1,"seq":1,"ts":"2026-10-22T14:00:05Z","type":"command_start","cmd":"echo \u001b[2J\tdone","cwd":"/w\u0007","started_at":"2026-10-22T14:00:05Z","output_offset":0}"#,
+                r#"{"schema_version":1,"seq":2,"ts":"2026-10-22T14:00:06Z","type":"note","text":"bell\u0007 here\r\nand \u009b31m there"}"#,
+                r#"{"schema_version":1,"seq":3,"ts":"2026-10-22T14:00:07Z","type":"attachment","original_path":"/home/user/a\u001b]0;pwned\u0007.png","stored_as":"attachments/a\u001b.png","size_bytes":1}"#,
+                r#"{"schema_version":1,"seq":4,"ts":"2026-10-22T14:00:08Z","type":"session_end","exit_code":0}"#,
+            ],
+            "",
+        );
+        Meta {
+            schema_version: store::SCHEMA_VERSION,
+            title: "deploy \u{1b}[31mred\u{7}\nnext".into(),
+            host: "h\u{1b}".into(),
+            user: "user".into(),
+            shell: "/bin/bash".into(),
+            cwd: "/home/user".into(),
+            started_at: Timestamp::now(),
+            ended_at: None,
+            track_files: false,
+        }
+        .write(&session.path)
+        .unwrap();
+        for redactor in [Some(Redactor::default()), None] {
+            let (path, _) = write(&session, UtcOffset::UTC, redactor).unwrap();
+            let md = fs::read_to_string(path).unwrap();
+            let raw: Vec<char> = md
+                .chars()
+                .filter(|c| c.is_control() && !matches!(c, '\n' | '\t'))
+                .collect();
+            assert!(raw.is_empty(), "raw controls {raw:?} in:\n{md}");
+            assert!(md.starts_with(r"# deploy \e[31mred\x07\nnext"), "{md}");
+            assert!(md.contains(r"echo \e[2J"), "{md}");
+            assert!(md.contains(r"bell\x07 here\r"), "{md}");
+            assert!(md.contains(r"\e]0;pwned\x07.png"), "{md}");
+            assert!(md.contains(r"`/w\x07`"), "{md}");
+            assert!(md.contains("\tdone"), "tabs are kept: {md}");
+        }
     }
 
     /// The bounded read through [`load`]: a command's output over 8 MiB is
