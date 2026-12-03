@@ -7,8 +7,8 @@
 `bbx note` and `bbx attach` run inside the recorded shell, as separate processes
 from the recorder (`bbx start`). Their events must land in the same `events.jsonl`
 with a `seq` that stays monotonic and in order with the commands around them, and
-the log must stay append-only and flushed per event (principle 2). CLAUDE.md
-already said "via a Unix socket exported as `BBX_SESSION_SOCKET`". What it left
+the log must stay append-only and flushed per event (principle 2). The design
+notes already said "via a Unix socket exported as `BBX_SESSION_SOCKET`". What it left
 open: where the socket lives, who writes the event, who copies the file, and what
 to do with a session that is no longer running.
 

@@ -249,8 +249,7 @@ GNOME Terminal, release musl binary, 13 min 30 s: `ls`, `nano CLAUDE.md`,
 All 8 commands recorded with correct folder, times and exit codes; the password
 is not in `output.raw`. Found: `exit` was counted as a command (fixed), progress
 bars make output large, Fedora's `OSC 3008` sequences put `machineid`/`bootid`
-in `output.raw` (for M4). Details in the
-[development log](development-log.md).
+in `output.raw` (for M4).
 
 ### Manual runs, 2026-10-21
 

@@ -7,7 +7,7 @@
 Until now `report.md` held everything that was on screen: an `export
 GITHUB_TOKEN=…`, a `mysql -pSECRET`, a `cat ~/.aws/credentials` or a `curl -v`
 with its `Authorization:` header all went into a file that is made to be shared.
-CLAUDE.md principle 4 ("privacy by default") asks for secrets to be redacted
+Principle 4 in CONTRIBUTING.md ("privacy by default") asks for secrets to be redacted
 *before* anything leaves the machine, and M5 will send report material to an
 LLM, possibly a remote one.
 

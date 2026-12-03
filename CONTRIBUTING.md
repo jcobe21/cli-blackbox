@@ -6,7 +6,7 @@ should keep it that way.
 
 ## Principles
 
-Changes are judged against these (see `CLAUDE.md` for the full text):
+Changes are judged against these:
 
 1. **Local-first.** Everything works offline; an LLM is optional.
 2. **Never lose data.** The event log is append-only and flushed per event.
