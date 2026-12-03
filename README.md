@@ -64,7 +64,13 @@ Make sure `~/.local/bin` is on your `PATH`.
 
 ### Build from source
 
-You need a stable Rust toolchain (1.85 or newer).
+You need a stable Rust toolchain (1.85 or newer). In one line:
+
+```bash
+cargo install --locked --git https://github.com/jcobe21/cli-blackbox
+```
+
+Or from a clone:
 
 ```bash
 git clone https://github.com/jcobe21/cli-blackbox
@@ -73,7 +79,8 @@ cargo build --release
 install -Dm755 target/release/bbx ~/.local/bin/bbx
 ```
 
-For a fully static binary, add the musl target:
+For a fully static binary, add the musl target. It also needs `clang`, which
+compiles the C parts of `ring` (TLS for the optional LLM providers) for musl:
 
 ```bash
 rustup target add x86_64-unknown-linux-musl
