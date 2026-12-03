@@ -757,7 +757,8 @@ fn track_files_records_changes_and_diffs_that_replay() {
     // Instant changes by bash itself: the hook waits for bbx's snapshot.
     let created = run(&mut s, "printf 'one\\n' > notes.txt");
     let appended = run(&mut s, "echo two >> notes.txt");
-    let edited = run(&mut s, "sed -i s/one/ONE/ notes.txt");
+    // `-i.bak`: BSD sed (macOS) takes no `-i` without a suffix.
+    let edited = run(&mut s, "sed -i.bak s/one/ONE/ notes.txt");
     let secret = run(&mut s, "echo hunter2 > api_token.txt");
     let untouched = run(&mut s, "cat notes.txt");
     let removed = run(&mut s, "rm notes.txt");
@@ -1106,9 +1107,10 @@ fn a_socket_left_by_kill_9_does_not_break_the_next_session() {
         .success();
     assert_eq!(s.events().last().unwrap()["type"], "note");
 
-    // Old enough to be tidied up by the next recorder.
+    // Old enough to be tidied up by the next recorder. (`-t` rather than
+    // GNU's `-d "2 minutes ago"`, so this also runs on macOS.)
     let aged = std::process::Command::new("touch")
-        .args(["-h", "-d", "2 minutes ago"])
+        .args(["-h", "-t", "200001010000"])
         .arg(&stale[0])
         .status()
         .unwrap();
