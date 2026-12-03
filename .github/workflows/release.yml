@@ -13,11 +13,18 @@ env:
 jobs:
   build:
     name: build ${{ matrix.target }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: true
       matrix:
-        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
+        include:
+          # Static Linux binaries, cross-compiled with `cross`.
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest, cross: true }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-latest, cross: true }
+          # macOS can't link statically; these only need libSystem, which
+          # every Mac has. Both are built on the Apple silicon runner.
+          - { target: aarch64-apple-darwin, os: macos-latest, cross: false }
+          - { target: x86_64-apple-darwin, os: macos-latest, cross: false }
     steps:
       - uses: actions/checkout@v4
       - name: Check the tag matches Cargo.toml
@@ -29,20 +36,30 @@ jobs:
             exit 1
           fi
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
       - uses: taiki-e/install-action@v2
+        if: matrix.cross
         with:
           tool: cross@0.2.5
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-about
       - name: Build
-        run: cross build --release --locked --target ${{ matrix.target }}
+        run: ${{ matrix.cross && 'cross' || 'cargo' }} build --release --locked --target ${{ matrix.target }}
+      - name: Check the macOS binary runs
+        if: matrix.target == 'aarch64-apple-darwin'
+        run: |
+          bin=target/${{ matrix.target }}/release/bbx
+          file "$bin"
+          otool -L "$bin"
+          "$bin" --version
       - name: Third-party licenses
-        # The binary is static: MIT/Apache/BSD require shipping the notices
-        # of everything linked into it (see about.toml, about.hbs).
+        # The Rust code is linked into the binary: MIT/Apache/BSD require
+        # shipping the notices of everything in it (see about.toml, about.hbs).
         run: cargo about generate --locked --fail about.hbs > THIRD-PARTY-LICENSES.md
       - name: Package
         run: |
