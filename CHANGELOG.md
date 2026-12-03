@@ -23,7 +23,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documentation: event schema, session layout, ADR 001 to ADR 004,
   features, testing guide, development log, use cases.
 - `scripts/check.sh` and `scripts/measure-latency.py`.
-- Command-line skeleton: `report --llm` is accepted but not implemented yet.
 - `bbx start --track-files`: notes which files named in a command it created,
   modified or deleted (size, lines added/removed) and saves the change as a
   replayable diff in `diffs/<seq>.diff`. Sensitive, binary and large files are
@@ -66,8 +65,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files stay unredacted (ADR 006).
 - `bbx report --no-redact` turns redaction off (said at the top of the report);
   `--redact-pii` also redacts email and IPv4 addresses.
+- Redaction of HashiCorp Vault tokens (`hvs.`, `hvb.`, `hvr.`), Hugging Face
+  tokens (`hf_…`), `~/.pgpass` passwords, private key bodies without their
+  BEGIN line, and a file that is only a base64 WireGuard key (`cat wg.key`).
+- `bbx report --llm ollama|anthropic`: an optional LLM write-up of the session
+  in `report-llm.md`; `report.md` is written first and never changes. Options
+  `--model`, `--dry-run`, `--yes`, `--max-prompt-chars`, `--timeout`; settings
+  `BBX_OLLAMA_URL`, `BBX_OLLAMA_MODEL`, `BBX_ANTHROPIC_URL`,
+  `BBX_ANTHROPIC_MODEL`, `ANTHROPIC_API_KEY` (ADR 007).
+- The LLM prompt is always redacted, also with `--no-redact`; bbx asks before
+  sending a session off the machine (`--yes` in scripts), and `--dry-run`
+  prints the exact prompt without sending anything.
 
 ### Fixed
+
+- Pressing Ctrl-D at the prompt no longer records a phantom "never finished"
+  copy of the previous command; the same applies when the session is stopped
+  while idle at the prompt.
+- `bbx show` and `bbx report` skip a damaged line in the middle of
+  `events.jsonl` with one warning that gives the line numbers, instead of
+  failing.
+- `last` (in `show`, `report`, `rm` and `note --session`) is the session that
+  started last; ids are no longer compared as text. `bbx list` is ordered by
+  start time.
+- `bbx show`, `bbx list` and `report.md` print control characters in titles,
+  notes, attachment names and commands as escapes (`\e`, `\x07`) instead of
+  sending them to the terminal.
+- Redaction no longer replaces `public key:` values, `kernel signing key:`
+  certificate ids, UUIDs after `session id`, or calls in code such as
+  `password = getpass.getpass()`.
+- A secret typed in the session title no longer ends up in the session id and
+  folder name.
+- "How to reproduce" leaves out `bbx note` and `bbx attach`.
 
 - bbx no longer panics (exit 101) when its stderr can't be written, e.g. when
   the terminal went away; it keeps recording and exits with the shell's status.

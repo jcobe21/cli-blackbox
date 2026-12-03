@@ -1,6 +1,6 @@
 # 007 — LLM write-up: a separate file, always redacted, opt-in to leave the machine
 
-- **Status:** proposed (2026-12-03)
+- **Status:** accepted (2026-12-03)
 
 ## Context
 
