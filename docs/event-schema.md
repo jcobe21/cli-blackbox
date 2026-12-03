@@ -6,6 +6,8 @@
 Each session directory contains an `events.jsonl` file: one JSON object per line,
 appended and flushed as each event happens. The file is never rewritten, so a crash
 can at most cut off the last line. Readers must skip an incomplete final line.
+`bbx` also skips (and warns about) any other line that is not a valid event,
+e.g. after a disk error or a hand edit, so the rest of the session stays readable.
 
 ## Common envelope
 

@@ -41,16 +41,16 @@ Two rules that keep the end-to-end tests reliable:
 
 ## Count
 
-**2026-11-27: 238 tests** (188 unit, 28 CLI, 22 end-to-end) plus 1 ignored
-(a known bug, see "Not tested yet"). The inventory below is the one from
-2026-10-21; what the test pass of 2026-11-27 added is listed after it.
+**2026-12-03: 257 tests** (199 unit, 31 CLI, 27 end-to-end), none ignored.
+The inventory below is the one from 2026-10-21; what the test pass of
+2026-11-27 and the fixes of 2026-12-03 added is listed after it.
 
 ## Inventory (104 tests, 2026-10-21)
 
 **Unit (76)**
 - `store` (11): microsecond UTC timestamps, event log matches the schema example
   (snapshot), never overwrites, round trip, tolerates unknown types and a cut-off
-  last line, rejects corruption in the middle, atomic `meta.json`, safe slugs,
+  last line, rejects corruption in the middle (skipped since 2026-12-03), atomic `meta.json`, safe slugs,
   unique ids within one second, missing dir.
 - `parser` (9): output/marker split (snapshot), **same result for every possible
   split point** of the stream, foreign escape sequences pass through, broken /
@@ -159,6 +159,27 @@ redaction and for damaged session folders.
 - **Flakiness**: `tests/record.rs` and `tests/cli.rs` each ran 5 times in a row,
   before and after these changes: no failures.
 
+## Added 2026-12-03 (QA-01, QA-07, `last`)
+
+- **Ctrl-D** (`tests/record.rs`): after a command, as the very first key and
+  after a Ctrl-C at the prompt, the log holds only the commands typed (no
+  phantom `command_start`) and `session_end` with bash's status (0, or 130
+  after Ctrl-C); the report has no "never finished". SIGTERM while idle at the
+  prompt leaves nothing unfinished, while SIGTERM during `sleep 60` still
+  leaves exactly that command unfinished (ADR 001). The user's `PS0` (with
+  `set -u`) still prints, also after changing it inside the session, and with
+  `shopt -u promptvars` our part of `PS0` never shows. Each of the three
+  phantom tests failed with the old hook.
+- **Damaged lines** (`store`, `tests/cli.rs`): garbage, a field of the wrong
+  type and `{}` in the middle are skipped with their line numbers; `show`,
+  `show --cmd N` and `report` succeed with one warning on stderr
+  (`2 damaged lines of events.jsonl were skipped (lines 3, 5)`), which the
+  report repeats; an intact session warns about nothing.
+- **Session order** (`store`): by `started_at` in `meta.json` across titles in
+  one second and when an id looks older than it is; without `meta.json` by the
+  id's time; a folder with neither first. `-10` after `-9` (the formerly
+  ignored test).
+
 ## Exploratory checks (2026-10-19)
 
 Scripted with Python's `pty` module against the real binary.
@@ -256,11 +277,6 @@ for the 4.4 MB `dnf` session; the report keeps its one `Curl error (35)` line).
 ## Not tested yet
 
 - File tracking on a slow or stuck filesystem (the 1 s switch-off has no test).
-- **Known bug, ignored test** `store::tests::last_is_the_latest_of_many_in_one_second`:
-  ids sort as text, so among 10+ sessions started in the same second with the
-  same title `-10` sorts before `-9` and `last` picks the wrong one (between
-  different titles in one second, the slug decides). Rare; the fix is to sort
-  by start time, which `list_sessions` doesn't read today.
 - Trimming folds runs of 4+ similar *problem* lines too (`error at line 10`,
   `… 20`, …: first and last kept). That is ADR 004 as written; the property test
   accepts it, and it is a design point to revisit, not a bug.

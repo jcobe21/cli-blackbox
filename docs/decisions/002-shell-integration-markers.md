@@ -73,6 +73,41 @@ that pipe, so bbx can copy the files the command names before it runs. See
 [ADR 003](003-file-change-tracking.md), point 7. The marker format itself is
 unchanged.
 
+### Addition: a `PS0` flag tells a typed line from Ctrl-D (2026-12-03)
+
+Bash also runs the `DEBUG` trap for the commands of traps that fire at the
+prompt: the `EXIT` trap after Ctrl-D (end of input) or a hangup, and others
+such as `CHLD`. The hook was still armed there, and `$BASH_COMMAND` still named
+the previous command, so it logged a phantom `command_start` that never
+finished (QA-01; a fresh session logged the rcfile's last line). Nothing the
+trap can see tells the two apart: `BASH_TRAPSIG`, `$LINENO`, `BASH_LINENO`,
+`caller` and `$_` are the same.
+
+What does differ: bash expands `PS0` after it has read a command line and
+before running it, and never at end of input. So the hooks append a part to
+`PS0` that sets a flag as a side effect and prints nothing:
+
+```bash
+${__bbx_none[__bbx_read=1]-}   # the subscript sets the flag; `-` for `set -u`
+```
+
+- `__bbx_arm` (end of `PROMPT_COMMAND`) clears the flag and re-appends our part
+  if the user's `PS0` no longer has it, so a `PS0` set in `~/.bashrc` or later
+  in the session is kept and extended, not replaced.
+- In the `DEBUG` trap, flag clear and `$BASH_COMMAND` not `__bbx_precmd` means a
+  trap is running at the prompt: the hook records nothing and stays armed.
+  `__bbx_precmd` coming round again (empty line, Ctrl-C, function definition)
+  keeps the rules above.
+- Ctrl-D therefore ends the session like `exit` but without a closing command:
+  the log has the user's commands and `session_end` with the shell's status.
+  A hangup at the prompt leaves nothing "never finished"; a hangup *during* a
+  command still leaves that command as "never finished" (ADR 001).
+- Fallback, the old behaviour (Ctrl-D may log a phantom): bash before 4.4 (no
+  `PS0`), and `shopt -u promptvars`, where bash would print `PS0` literally, so
+  the hook takes its part out of `PS0` until `promptvars` is back on.
+- Visible to the user only as an extra text in `echo "$PS0"`. The marker
+  format and the event schema are unchanged.
+
 ## Consequences
 
 - The user's terminal integrations keep working; `bbx` is invisible.

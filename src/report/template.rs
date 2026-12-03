@@ -862,6 +862,7 @@ mod tests {
                 Entry::Command(tail),
             ],
             warnings: vec!["The recording didn't finish normally.".into()],
+            skipped_lines: Vec::new(),
             redaction: nothing_found(),
         }
     }
@@ -916,6 +917,7 @@ mod tests {
             meta: meta(false),
             entries: commands.into_iter().map(Entry::Command).collect(),
             warnings: Vec::new(),
+            skipped_lines: Vec::new(),
             redaction: nothing_found(),
         };
         insta::assert_snapshot!(render(&session, UtcOffset::UTC));
@@ -957,6 +959,7 @@ mod tests {
                 },
             ],
             warnings: Vec::new(),
+            skipped_lines: Vec::new(),
             redaction: nothing_found(),
         };
         session.meta.started_at = edge;
@@ -975,6 +978,7 @@ mod tests {
             meta: meta(false),
             entries: Vec::new(),
             warnings: Vec::new(),
+            skipped_lines: Vec::new(),
             redaction: nothing_found(),
         };
         insta::assert_snapshot!(render(&session, UtcOffset::UTC));
@@ -1175,6 +1179,7 @@ mod tests {
                 Entry::Command(log),
             ],
             warnings: Vec::new(),
+            skipped_lines: Vec::new(),
             redaction: Redaction::Off,
         }
     }
@@ -1194,6 +1199,7 @@ mod tests {
                 stored_as: format!("attachments/{}.txt", p.github),
             }],
             warnings: Vec::new(),
+            skipped_lines: Vec::new(),
             redaction: Redaction::Off,
         };
         crate::report::redact(&mut session, Redactor::default());
@@ -1306,6 +1312,7 @@ mod tests {
             meta: meta(false),
             entries: commands.into_iter().map(Entry::Command).collect(),
             warnings: Vec::new(),
+            skipped_lines: Vec::new(),
             redaction: nothing_found(),
         };
         let md = render(&session, UtcOffset::UTC);

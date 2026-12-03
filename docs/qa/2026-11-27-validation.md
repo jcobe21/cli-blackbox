@@ -135,7 +135,7 @@ shows the title unredacted too. The stderr summary and the report header line
 
 | ID | Severity | Summary | Status |
 |---|---|---|---|
-| V-01 | major | Ctrl-D records a phantom "never finished" copy of the last command (QA-01) | open, fix proposed below |
+| V-01 | major | Ctrl-D records a phantom "never finished" copy of the last command (QA-01) | fixed 2026-12-03 as proposed below (ADR 002); tests in `tests/record.rs` |
 | V-02 | minor | `.netrc` human-style passwords not redacted | fixed `fbc3fe3` |
 | V-03 | minor | WireGuard `PresharedKey` not redacted | fixed `fbc3fe3` |
 | V-04 | minor | kubeconfig `client-key-data` (a base64 private key) not redacted | fixed `fbc3fe3` |
@@ -143,7 +143,7 @@ shows the title unredacted too. The stderr summary and the report header line
 | V-06 | minor | `bbx rm -y` deletes a session that is recording in another terminal, with only a warning | fixed on main by the verification branch (`4cf3268`): now refused |
 | V-07 | minor | Redaction FPs: `public key:` / `signing key:` + hash, UUID after `session id`, `password = getpass()` | open, design |
 | V-08 | minor | Redaction FNs: `hvs.`, `hf_` on their own, `~/.pgpass`, bare key files | open, rule gaps |
-| V-09 | minor | A bad line in the middle of `events.jsonl` stops `show` and `report` (QA-07) | open; docs now say so |
+| V-09 | minor | A bad line in the middle of `events.jsonl` stops `show` and `report` (QA-07) | fixed 2026-12-03: skipped, one warning on stderr and in the report |
 | V-10 | major | `PROMPT_COMMAND` / `DEBUG` trap changed inside the session breaks recording silently (QA-02) | open, unchanged |
 | V-11 | cosmetic | A token in the title stays in the session id (lowercased, cut at 40 characters) | open, ADR 006 known limit |
 | V-12 | cosmetic | `bbx attach .env --force` saves it as `attachments/env`; the dot is gone | open |
