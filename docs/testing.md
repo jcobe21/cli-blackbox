@@ -43,7 +43,7 @@ Two rules that keep the end-to-end tests reliable:
 ## Count
 
 **2026-12-04, zsh and macOS merged: 319 tests** (251 unit, 36 CLI, 32 end-to-end, 19 of
-which run once per shell), none ignored.** Before them: 300 (237 unit, 36
+which run once per shell), none ignored. Before them: 300 (237 unit, 36
 CLI, 27 end-to-end). The inventory below is the one from 2026-10-21; what the test
 pass of 2026-11-27, the fixes of 2026-12-03, M5, zsh and old bash added is listed after it.
 
