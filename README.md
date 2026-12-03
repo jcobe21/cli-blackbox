@@ -134,6 +134,7 @@ session id.
 | `bbx list [--json]` | List recorded sessions. |
 | `bbx show <id\|last> [--output] [--failed] [--cmd N]` | Timeline of a session in the terminal; `--output` includes command output, `--failed` only failures, `--cmd N` one command. |
 | `bbx report <id\|last> [--no-redact] [--redact-pii] [--llm ollama\|anthropic]` | Markdown report; secrets are redacted unless `--no-redact`, and `--redact-pii` also hides emails and IP addresses. `--llm` adds an optional LLM write-up ([below](#optional-llm-write-up)). |
+| `bbx import claude-code <transcript\|--latest> [--session <id>] [--all]` | Add the shell commands Claude Code ran to a finished session ([below](#ai-assistant-commands)). |
 | `bbx rm <id\|last> [-y]` | Delete a session (asks first unless `-y`). |
 | `bbx completions <shell>` | Print shell completions. |
 
@@ -160,6 +161,25 @@ The formats are documented in [docs/event-schema.md](docs/event-schema.md) and
 append-only and flushed per event, a crash, `kill -9` or a dropped SSH
 connection still leaves a usable session. After a `kill -9`, `bbx` cannot
 restore your terminal: type `reset` and press Enter.
+
+## AI assistant commands
+
+If an AI coding assistant worked next to you, its commands ran in its own
+shell, not the recorded one. After the session, add them from its transcript:
+
+```bash
+bbx import claude-code --latest            # newest transcript in ~/.claude/projects
+bbx report last
+```
+
+The assistant's commands (with what it said they were for, exit status and
+output) are placed in the timeline by time and marked **AI** in `bbx show`, the
+report and the LLM write-up; "How to reproduce" says who ran what. Only commands
+from within the session's start and end are added (`--all` adds the rest);
+commands that were refused are left out, and importing again adds only what is
+new. Redaction applies to them like to everything else in the report. Claude
+Code's transcript format is undocumented, so lines bbx can't read are skipped
+with a warning ([ADR 009](docs/decisions/009-assistant-command-import.md)).
 
 ## Optional LLM write-up
 
@@ -205,8 +225,9 @@ An LLM can get things wrong: the write-up says which model wrote it, and
 - **Reports are redacted by default.** Tokens, keys and passwords are masked in
   `bbx report`; `--no-redact` is the explicit opt-out.
 - **Raw data stays unredacted on disk.** `events.jsonl` and `output.raw` hold
-  exactly what was on your screen, so treat session folders like shell history
-  and do not share them without review.
+  exactly what was on your screen (and, after `bbx import`, what the assistant's
+  commands printed), so treat session folders like shell history and do not
+  share them without review.
 - Keystrokes are not recorded, so a password typed at a hidden prompt never
   reaches the session.
 - `--track-files` never reads sensitive files (`.ssh`, `.env`, `*.key`, ...),
@@ -228,6 +249,7 @@ on top). The decisions behind it are written down:
 - [ADR 006: redaction](docs/decisions/006-redaction.md)
 - [ADR 007: LLM write-up](docs/decisions/007-llm-write-up.md)
 - [ADR 008: recording zsh](docs/decisions/008-zsh-support.md)
+- [ADR 009: importing an AI assistant's commands](docs/decisions/009-assistant-command-import.md)
 
 More in [docs/features.md](docs/features.md) (what works today and known limits)
 and [docs/testing.md](docs/testing.md).

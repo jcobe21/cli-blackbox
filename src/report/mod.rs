@@ -104,6 +104,37 @@ pub struct Command {
     pub files: Vec<FileChange>,
     /// Session-relative path and text of the command's diff file.
     pub diff: Option<(String, String)>,
+    /// Who ran it: the user in the recorded shell, or an AI assistant.
+    pub by: By,
+}
+
+/// Who ran a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum By {
+    /// The user, in the recorded shell.
+    User,
+    /// An AI assistant, imported from its transcript (`bbx import`, ADR 009).
+    Assistant(Assistant),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Assistant {
+    /// Name to show, e.g. `Claude Code`.
+    pub name: String,
+    /// What the assistant said the command was for.
+    pub description: Option<String>,
+    /// Left running in the background: its exit status is unknown.
+    pub background: bool,
+}
+
+impl Assistant {
+    /// The name to show for an `assistant_command`'s `source`.
+    pub fn name_of(source: &str) -> String {
+        match source {
+            crate::import::CLAUDE_CODE => "Claude Code".to_string(),
+            other => other.to_string(),
+        }
+    }
 }
 
 impl Command {
@@ -111,9 +142,23 @@ impl Command {
         self.ended_at.is_some()
     }
 
-    /// Ended with a status other than success or Ctrl-C.
+    /// Ended with a status other than success or Ctrl-C. A command left in
+    /// the background has no status yet, so it hasn't failed.
     pub fn failed(&self) -> bool {
-        self.finished() && !matches!(self.exit_code, Some(0) | Some(130))
+        self.finished() && !matches!(self.exit_code, Some(0) | Some(130)) && !self.background()
+    }
+
+    /// The assistant that ran it, if it wasn't the user.
+    pub fn assistant(&self) -> Option<&Assistant> {
+        match &self.by {
+            By::Assistant(a) => Some(a),
+            By::User => None,
+        }
+    }
+
+    /// An assistant's command left running in the background.
+    pub fn background(&self) -> bool {
+        self.assistant().is_some_and(|a| a.background)
     }
 
     /// Stopped with Ctrl-C (bash reports 128 + SIGINT).
@@ -175,6 +220,11 @@ pub fn redact(session: &mut Session, redactor: Redactor) {
             Entry::Command(c) => {
                 clean(&mut c.cmd);
                 clean(&mut c.cwd);
+                if let By::Assistant(a) = &mut c.by {
+                    if let Some(description) = &mut a.description {
+                        clean(description);
+                    }
+                }
                 // As one text: a key block spans lines.
                 let mut output = c.output.lines.join("\n");
                 clean(&mut output);
@@ -210,7 +260,8 @@ pub fn redact(session: &mut Session, redactor: Redactor) {
 
 /// Writes out the control characters in every text of a loaded session
 /// that isn't command output (already cleaned): title, host, user, shell,
-/// folders, commands, notes, attachment and file paths, diffs and warnings.
+/// folders, commands, what an assistant said a command was for, notes,
+/// attachment and file paths, diffs and warnings.
 /// A raw ESC or BEL in `report.md` would drive the terminal of whoever
 /// `cat`s it. Run after [`redact`], which must see the text as recorded.
 /// Line breaks are kept where a text may span lines (commands, notes,
@@ -245,6 +296,12 @@ pub fn escape_controls(session: &mut Session) {
             Entry::Command(c) => {
                 set(&mut c.cmd, lines);
                 set(&mut c.cwd, one_line);
+                if let By::Assistant(a) = &mut c.by {
+                    set(&mut a.name, one_line);
+                    if let Some(description) = &mut a.description {
+                        set(description, one_line);
+                    }
+                }
                 for f in &mut c.files {
                     set(&mut f.path, one_line);
                 }
@@ -359,6 +416,8 @@ pub fn load_with(session: &SessionDir, lenient: bool) -> Result<Session> {
         .collect();
 
     let mut entries = Vec::new();
+    // Imported from an assistant's transcript; merged in by time below.
+    let mut assistant = Vec::new();
     let mut number = 0;
     for event in &read.events {
         match &event.kind {
@@ -412,6 +471,7 @@ pub fn load_with(session: &SessionDir, lenient: bool) -> Result<Session> {
                     output: output.clean(range.0, range.1)?,
                     files,
                     diff,
+                    by: By::User,
                 }));
             }
             EventKind::Note { text } => entries.push(Entry::Note {
@@ -427,10 +487,30 @@ pub fn load_with(session: &SessionDir, lenient: bool) -> Result<Session> {
                 original_path: original_path.clone(),
                 stored_as: stored_as.clone(),
             }),
+            EventKind::AssistantCommand(a) => assistant.push(Command {
+                number: 0,
+                cmd: a.cmd.clone(),
+                cwd: a.cwd.clone(),
+                started_at: a.started_at,
+                ended_at: a.ended_at,
+                exit_code: a.exit_code,
+                // A transcript has bare line breaks; the cleaner reads
+                // terminal bytes, where a line ends with CR LF and a bare LF
+                // only moves down.
+                output: clean::clean(a.output_text.replace('\n', "\r\n").as_bytes()),
+                files: Vec::new(),
+                diff: None,
+                by: By::Assistant(Assistant {
+                    name: Assistant::name_of(&a.source),
+                    description: a.description.clone(),
+                    background: a.background,
+                }),
+            }),
             _ => {}
         }
     }
     drop_closing_exit(&mut entries, ended);
+    let entries = merge_by_time(entries, assistant);
 
     Ok(Session {
         id: session.id.clone(),
@@ -441,6 +521,36 @@ pub fn load_with(session: &SessionDir, lenient: bool) -> Result<Session> {
         skipped_lines: read.bad_lines,
         redaction: Redaction::Off,
     })
+}
+
+/// Puts the assistant's commands among the session's entries by start time,
+/// without reordering the recorded ones, then numbers all commands in that
+/// order, so `show --cmd N` and the report agree.
+fn merge_by_time(entries: Vec<Entry>, mut assistant: Vec<Command>) -> Vec<Entry> {
+    fn at(entry: &Entry) -> Timestamp {
+        match entry {
+            Entry::Command(c) => c.started_at,
+            Entry::Note { at, .. } | Entry::Attachment { at, .. } => *at,
+        }
+    }
+    assistant.sort_by_key(|c| c.started_at);
+    let mut assistant = assistant.into_iter().peekable();
+    let mut merged = Vec::with_capacity(entries.len() + assistant.len());
+    for entry in entries {
+        while let Some(c) = assistant.next_if(|c| c.started_at < at(&entry)) {
+            merged.push(Entry::Command(c));
+        }
+        merged.push(entry);
+    }
+    merged.extend(assistant.map(Entry::Command));
+    let mut number = 0;
+    for entry in &mut merged {
+        if let Entry::Command(c) = entry {
+            number += 1;
+            c.number = number;
+        }
+    }
+    merged
 }
 
 /// The `exit` that closed the session is not part of the work (same rule as
@@ -906,6 +1016,268 @@ mod tests {
         let red = Redactor::default().redact(&text);
         assert!(red.findings.is_empty(), "{}", red.findings);
     }
+
+    /// A fake token, in two pieces so no scanner takes it for a real one.
+    fn fake_token() -> String {
+        format!("{}{}", "ghp_", "aB3dE6".repeat(6))
+    }
+
+    /// A finished session in which the user ran `make test` (failed), wrote
+    /// a note and ran `git diff`, with six commands of an AI assistant
+    /// imported after it ended, as `bbx import` adds them: a failed retry,
+    /// one with a token and a password, a fix, a passing run, one left in
+    /// the background and one with no result.
+    fn session_with_assistant() -> (tempfile::TempDir, SessionDir) {
+        use time::macros::datetime;
+        let at = |minute: i64, second: i64| {
+            Timestamp::from_datetime(
+                datetime!(2026-10-21 14:00:00 UTC)
+                    + time::Duration::minutes(minute)
+                    + time::Duration::seconds(second),
+            )
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("20261021-140000-ci-fails");
+        fs::create_dir(&path).unwrap();
+        Meta {
+            schema_version: store::SCHEMA_VERSION,
+            title: "CI fails".into(),
+            host: "lab-pc".into(),
+            user: "user".into(),
+            shell: "/bin/bash".into(),
+            cwd: "/home/user/fpga".into(),
+            started_at: at(0, 0),
+            ended_at: Some(at(7, 1)),
+            track_files: false,
+        }
+        .write(&path)
+        .unwrap();
+        let first = "tb.vhd:42: error: 'clk' is not declared\r\nmake: *** [test] Error 2\r\n";
+        let second = "+  signal clk : std_logic;\r\n";
+        fs::write(path.join(store::OUTPUT_FILE), format!("{first}{second}")).unwrap();
+
+        let mut log = store::EventLog::create(&path.join(store::EVENTS_FILE)).unwrap();
+        let fpga = "/home/user/fpga".to_string();
+        let user = |log: &mut store::EventLog, cmd: &str, start, end, code, offset, len| {
+            let start_seq = log
+                .append_at(
+                    start,
+                    EventKind::CommandStart {
+                        cmd: cmd.into(),
+                        cwd: fpga.clone(),
+                        started_at: start,
+                        output_offset: offset,
+                    },
+                )
+                .unwrap();
+            log.append_at(
+                end,
+                EventKind::Command {
+                    start_seq,
+                    cmd: cmd.into(),
+                    cwd: fpga.clone(),
+                    started_at: start,
+                    ended_at: end,
+                    exit_code: Some(code),
+                    output: store::OutputRange { offset, len },
+                    files: Vec::new(),
+                },
+            )
+            .unwrap();
+        };
+        log.append_at(
+            at(0, 0),
+            EventKind::SessionStart {
+                title: "CI fails".into(),
+                shell: "/bin/bash".into(),
+                cwd: "/home/user/fpga".into(),
+                bbx_version: "0.1.0".into(),
+            },
+        )
+        .unwrap();
+        user(
+            &mut log,
+            "make test",
+            at(1, 0),
+            at(1, 5),
+            2,
+            0,
+            first.len() as u64,
+        );
+        log.append_at(
+            at(2, 0),
+            EventKind::Note {
+                text: "asked the assistant to look at the testbench".into(),
+            },
+        )
+        .unwrap();
+        let diff_at = first.len() as u64;
+        user(
+            &mut log,
+            "git diff",
+            at(6, 0),
+            at(6, 1),
+            0,
+            diff_at,
+            second.len() as u64,
+        );
+        user(
+            &mut log,
+            "exit",
+            at(7, 0),
+            at(7, 0),
+            0,
+            diff_at + second.len() as u64,
+            0,
+        );
+        log.append_at(at(7, 1), EventKind::SessionEnd { exit_code: Some(0) })
+            .unwrap();
+
+        let token = fake_token();
+        let assistant = [
+            (
+                "t1",
+                "make test 2>&1 | tail -2",
+                Some("Reproduce the failure"),
+                at(2, 30),
+                Some(at(2, 40)),
+                Some(2),
+                false,
+                first.replace('\r', ""),
+            ),
+            (
+                "t2",
+                &*format!("export GH_TOKEN={token} && gh run list"),
+                Some("Check the CI runs"),
+                at(3, 0),
+                Some(at(3, 2)),
+                Some(1),
+                false,
+                "DB_PASSWORD=hunter2-Xq9\nerror: HTTP 401\n".to_string(),
+            ),
+            (
+                "t3",
+                "sed -i '41a\\  signal clk : std_logic;' tb.vhd",
+                Some("Declare clk in the testbench"),
+                at(4, 0),
+                Some(at(4, 1)),
+                Some(0),
+                false,
+                String::new(),
+            ),
+            (
+                "t4",
+                "make test",
+                Some("Run the tests again"),
+                at(5, 0),
+                Some(at(5, 30)),
+                Some(0),
+                false,
+                "all 12 tests passed\n".to_string(),
+            ),
+            (
+                "t5",
+                "make sim-long",
+                None,
+                at(5, 40),
+                Some(at(5, 41)),
+                None,
+                true,
+                "Command running in background with ID: b1".to_string(),
+            ),
+            (
+                "t6",
+                "ls build",
+                None,
+                at(6, 30),
+                None,
+                None,
+                false,
+                String::new(),
+            ),
+        ];
+        for (id, cmd, description, start, end, code, background, output) in assistant {
+            log.append_at(
+                at(9, 0),
+                EventKind::AssistantCommand(Box::new(store::AssistantCommand {
+                    source: crate::import::CLAUDE_CODE.into(),
+                    source_session: "sess-1".into(),
+                    source_id: id.into(),
+                    cmd: cmd.into(),
+                    description: description.map(Into::into),
+                    cwd: fpga.clone(),
+                    started_at: start,
+                    ended_at: end,
+                    exit_code: code,
+                    background,
+                    output_text: output,
+                })),
+            )
+            .unwrap();
+        }
+        let session = SessionDir {
+            id: "20261021-140000-ci-fails".into(),
+            path,
+        };
+        (tmp, session)
+    }
+
+    #[test]
+    fn assistant_commands_are_merged_by_time_and_numbered_with_the_users() {
+        let (_tmp, session) = session_with_assistant();
+        let loaded = load(&session).unwrap();
+        let rows: Vec<String> = loaded
+            .entries
+            .iter()
+            .map(|e| match e {
+                Entry::Command(c) => format!(
+                    "{} {}{}",
+                    c.number,
+                    if c.assistant().is_some() { "AI " } else { "" },
+                    c.cmd
+                        .split_whitespace()
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+                Entry::Note { .. } => "note".into(),
+                Entry::Attachment { .. } => "attachment".into(),
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                "1 make test",
+                "note",
+                "2 AI make test",
+                "3 AI export GH_TOKEN=[fake]",
+                "4 AI sed -i",
+                "5 AI make test",
+                "6 AI make sim-long",
+                "7 git diff",
+                "8 AI ls build",
+            ]
+            .map(|r| r.replace("[fake]", &fake_token()))
+        );
+        // The closing `exit` is still left out, though it is no longer last
+        // in the log.
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn report_with_assistant_commands() {
+        let (_tmp, session) = session_with_assistant();
+        let (path, reported) = write(&session, UtcOffset::UTC, Some(Redactor::default())).unwrap();
+        let report = fs::read_to_string(path).unwrap();
+        // Redaction covers what the assistant ran and got back.
+        assert!(!report.contains(&fake_token()), "{report}");
+        assert!(!report.contains("hunter2"), "{report}");
+        assert_eq!(
+            reported.redaction.summary(),
+            "bbx: redacted 2 secrets (1 github-token, 1 password-assignment)"
+        );
+        insta::assert_snapshot!(report);
+    }
 }
 
 #[cfg(test)]
@@ -1053,6 +1425,7 @@ mod prop_tests {
             "attachment",
             "session_end",
             "marker_error",
+            "assistant_command",
             "from_the_future",
         ]);
         let names = prop::sample::select(vec![
@@ -1068,6 +1441,8 @@ mod prop_tests {
             "files",
             "text",
             "ended_at",
+            "output_text",
+            "background",
         ]);
         (
             common,
@@ -1097,6 +1472,12 @@ mod prop_tests {
                     "attachment" => json!({"original_path": a, "stored_as": b, "size_bytes": n1}),
                     "session_end" => json!({"exit_code": code}),
                     "marker_error" => json!({"detail": a, "raw": b}),
+                    "assistant_command" => json!({
+                        "source": "claude-code", "source_session": "s", "source_id": b,
+                        "cmd": a, "description": b, "cwd": "/w", "started_at": t1,
+                        "ended_at": t2, "exit_code": code, "background": n2 == json!(0),
+                        "output_text": b,
+                    }),
                     _ => json!({"anything": a}),
                 };
                 if let Value::Object(body) = body {

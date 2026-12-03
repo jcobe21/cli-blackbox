@@ -1,0 +1,52 @@
+---
+source: src/cli.rs
+expression: "help(&[\"bbx\", \"import\", \"claude-code\", \"--help\"])"
+---
+Add the shell commands Claude Code ran to a recorded session.
+
+Claude Code keeps each conversation in ~/.claude/projects/<folder>/<id>.jsonl
+($CLAUDE_CONFIG_DIR/projects if set). bbx reads the shell (Bash) commands
+from it, and from the transcripts of the subagents it started: the command,
+what Claude said it was for, the folder, when it was asked for and when the
+result came back, the exit status and the output Claude got (up to 64 KiB
+per command). Edits made through Claude's own file tools are not commands
+and are not imported.
+
+By default only commands asked for between the session's start and end are
+added; --all adds every command in the transcript. Commands that were
+refused and never ran are left out. Importing the same transcript again
+adds only what is new. The session must have finished recording.
+Commands are numbered by time together with yours, so an import can change
+the numbers `bbx show --cmd N` and the report use.
+
+The output is stored as Claude got it, in the session's events.jsonl; like
+the rest of the session, it is redacted in report.md, not on disk.
+
+The format of the transcripts is not documented and may change: lines bbx
+can't read are skipped with a warning.
+
+Usage: bbx import claude-code [OPTIONS] [TRANSCRIPT]
+
+Arguments:
+  [TRANSCRIPT]
+          Transcript file (~/.claude/projects/<folder>/<id>.jsonl)
+
+Options:
+      --latest
+          Use the most recently changed transcript instead
+
+      --session <ID>
+          Session to add them to: an id from `bbx list`, or `last`
+          
+          [default: last]
+
+      --all
+          Also add commands from before the session started or after it ended
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  bbx import claude-code --latest
+  bbx import claude-code --latest --session 20261022-14
+  bbx import claude-code ~/.claude/projects/-home-user-api/<id>.jsonl --all

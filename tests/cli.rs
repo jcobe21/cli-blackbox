@@ -18,6 +18,7 @@ fn help_lists_all_subcommands() {
         "rm",
         "completions",
         "report",
+        "import",
     ] {
         bbx()
             .arg("--help")
@@ -883,4 +884,195 @@ fn llm_options_without_llm_are_refused() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("--llm"));
+}
+
+/// A synthetic Claude Code transcript: `cargo test` failing with a token in
+/// its output and `ls` during the `fixture` session (14:00 to 14:01 UTC),
+/// `make` an hour later, a command that was refused, and a damaged line.
+fn transcript(dir: &std::path::Path, token: &str) -> std::path::PathBuf {
+    let call = |ts: &str, id: &str, cmd: &str| {
+        format!(
+            r#"{{"type":"assistant","timestamp":"2026-10-22T{ts}Z","cwd":"/w","sessionId":"s1","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"Bash","input":{{"command":"{cmd}","description":"why {id}"}}}}]}}}}"#
+        )
+    };
+    let result = |ts: &str, id: &str, content: &str, is_error: bool| {
+        format!(
+            r#"{{"type":"user","timestamp":"2026-10-22T{ts}Z","sessionId":"s1","message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":{},"is_error":{is_error}}}]}}}}"#,
+            serde_json_string(content)
+        )
+    };
+    let lines = [
+        call("14:00:20.000", "t1", "cargo test"),
+        result(
+            "14:00:24.000",
+            "t1",
+            &format!("Exit code 101\nusing token {token}\ntest result: FAILED"),
+            true,
+        ),
+        "{ not json".to_string(),
+        call("14:00:30.000", "t2", "ls"),
+        result("14:00:30.500", "t2", "Cargo.toml\nsrc", false),
+        call("14:00:40.000", "t3", "rm -rf target"),
+        result(
+            "14:00:41.000",
+            "t3",
+            "Permission for this command was denied.",
+            true,
+        ),
+        call("15:00:00.000", "t4", "make"),
+        result(
+            "15:00:01.000",
+            "t4",
+            "(Bash completed with no output)",
+            false,
+        ),
+    ];
+    let path = dir.join("s1.jsonl");
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+    path
+}
+
+/// A JSON string literal, without pulling serde_json into the test crate.
+fn serde_json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[test]
+fn import_claude_code_adds_the_assistants_commands_once() {
+    let data = tempfile::tempdir().unwrap();
+    let claude = tempfile::tempdir().unwrap();
+    let dir = fixture(data.path(), "20261022-140000-a", "imported");
+    let token = format!("{}{}", "ghp_", "aB3dE6".repeat(6));
+    let file = transcript(claude.path(), &token);
+
+    bbx()
+        .args(["import", "claude-code"])
+        .arg(&file)
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("1 line of"))
+        .stderr(predicate::str::contains("(line 3)"))
+        .stderr(predicate::str::contains(
+            "imported 2 commands run by Claude Code into session 20261022-140000-a; \
+             left out: 1 from outside the session's time (`--all` adds them), \
+             1 that were refused and never ran",
+        ));
+    let events = std::fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    assert_eq!(events.matches(r#""type":"assistant_command""#).count(), 2);
+    assert!(events.contains(r#""source_id":"t1""#) && events.contains(r#""exit_code":101"#));
+
+    // Again: nothing new, and with --all only the one from outside.
+    bbx()
+        .args(["import", "claude-code"])
+        .arg(&file)
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("imported 0 commands"))
+        .stderr(predicate::str::contains("2 already there"));
+    bbx()
+        .args(["import", "claude-code", "--all", "--session", "20261022"])
+        .arg(&file)
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("imported 1 command run"));
+
+    // `show` marks them and numbers them with the user's, by time.
+    bbx()
+        .args(["show", "last"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("5 commands, 2 failed"))
+        .stdout(predicate::str::contains("AI cargo test"))
+        .stdout(predicate::str::contains("AI make"));
+    bbx()
+        .args(["show", "last", "--cmd", "3"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("test result: FAILED"));
+
+    // The report labels them and redacts what they printed.
+    bbx()
+        .args(["report", "last"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "bbx: redacted 1 secret (1 github-token)",
+        ));
+    let report = std::fs::read_to_string(dir.join("report.md")).unwrap();
+    assert!(!report.contains(&token), "{report}");
+    assert!(
+        report.contains("| 4.0s | exit 101 | **AI** `cargo test` |"),
+        "{report}"
+    );
+    assert!(report.contains("### 3. `cargo test` (AI)"), "{report}");
+    assert!(report.contains("**AI** `cargo test`"), "{report}");
+    assert!(report.contains("run by Claude Code: why t1"), "{report}");
+}
+
+#[test]
+fn import_claude_code_latest_reads_the_newest_transcript() {
+    let data = tempfile::tempdir().unwrap();
+    let claude = tempfile::tempdir().unwrap();
+    let project = claude.path().join("projects/-w");
+    std::fs::create_dir_all(&project).unwrap();
+    let file = transcript(&project, "no secret");
+    fixture(data.path(), "20261022-140000-a", "imported");
+    bbx()
+        .args(["import", "claude-code", "--latest"])
+        .env("BBX_DATA_DIR", data.path())
+        .env("CLAUDE_CONFIG_DIR", claude.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(format!(
+            "bbx: reading {}",
+            file.display()
+        )))
+        .stderr(predicate::str::contains("imported 2 commands"));
+
+    let empty = tempfile::tempdir().unwrap();
+    bbx()
+        .args(["import", "claude-code", "--latest"])
+        .env("BBX_DATA_DIR", data.path())
+        .env("CLAUDE_CONFIG_DIR", empty.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("no Claude Code transcripts"));
+}
+
+#[test]
+fn import_refuses_a_missing_transcript_and_a_missing_session() {
+    let data = tempfile::tempdir().unwrap();
+    fixture(data.path(), "20261022-140000-a", "imported");
+    bbx()
+        .args(["import", "claude-code", "/nonexistent/x.jsonl"])
+        .env("BBX_DATA_DIR", data.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("is not a transcript file"));
+    let claude = tempfile::tempdir().unwrap();
+    let file = transcript(claude.path(), "x");
+    let empty = tempfile::tempdir().unwrap();
+    bbx()
+        .args(["import", "claude-code"])
+        .arg(&file)
+        .env("BBX_DATA_DIR", empty.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("bbx start"));
 }

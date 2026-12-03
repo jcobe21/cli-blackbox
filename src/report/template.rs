@@ -188,6 +188,29 @@ fn summary(md: &mut String, session: &Session, commands: &[&Command]) {
             parts.join(", ")
         )
     };
+    let by_ai: Vec<&str> = commands
+        .iter()
+        .filter_map(|c| c.assistant().map(|a| a.name.as_str()))
+        .collect();
+    if !by_ai.is_empty() {
+        let mut names = by_ai.clone();
+        names.sort_unstable();
+        names.dedup();
+        let _ = writeln!(
+            md,
+            "- {} run by an AI assistant ({}), imported from its transcript and marked **AI**.",
+            if by_ai.len() == commands.len() {
+                "All of them were".to_string()
+            } else {
+                format!(
+                    "{} of them {}",
+                    by_ai.len(),
+                    if by_ai.len() == 1 { "was" } else { "were" }
+                )
+            },
+            names.join(", ")
+        );
+    }
     if session.meta.track_files {
         let files = changed_paths(commands).len();
         let _ = writeln!(md, "- {} changed.", plural(files, "file", "files"));
@@ -240,7 +263,7 @@ fn timeline(md: &mut String, session: &Session, local: UtcOffset) {
                 clock(c.started_at, local),
                 took(c),
                 result(c),
-                table_cell(&code(&short(&c.cmd)))
+                table_cell(&format!("{}{}", ai(c), code(&short(&c.cmd))))
             ),
             Entry::Note { at, text } => writeln!(
                 md,
@@ -271,7 +294,8 @@ fn command_details(md: &mut String, commands: &[&Command], local: UtcOffset) {
     md.push_str("## Commands\n\n");
     let mut cwd: Option<&str> = None;
     for c in commands {
-        let _ = writeln!(md, "### {}. {}\n", c.number, code(&short(&c.cmd)));
+        let mark = if c.assistant().is_some() { " (AI)" } else { "" };
+        let _ = writeln!(md, "### {}. {}{mark}\n", c.number, code(&short(&c.cmd)));
         if short(&c.cmd) != c.cmd {
             fenced(md, "bash", c.cmd.lines());
         }
@@ -282,6 +306,12 @@ fn command_details(md: &mut String, commands: &[&Command], local: UtcOffset) {
         if cwd != Some(c.cwd.as_str()) {
             facts.push(format!("in {}", code(&c.cwd)));
             cwd = Some(&c.cwd);
+        }
+        if let Some(a) = c.assistant() {
+            facts.push(match &a.description {
+                Some(why) => format!("run by {}: {}", a.name, why.trim()),
+                None => format!("run by {}", a.name),
+            });
         }
         let _ = writeln!(md, "{}\n", facts.join(" · "));
 
@@ -330,8 +360,9 @@ fn what_failed(md: &mut String, commands: &[&Command]) {
     for c in failed {
         let _ = writeln!(
             md,
-            "- **#{}** {}: {}.{}",
+            "- **#{}** {}{}: {}.{}",
             c.number,
+            ai(c),
             code(&short(&c.cmd)),
             result(c),
             retry(c, commands)
@@ -373,8 +404,9 @@ fn retry(failed: &Command, commands: &[&Command]) -> String {
                 format!("it ended with {}", result(next))
             };
             format!(
-                " Tried again in **#{}** ({}): {outcome}.",
+                " Tried again in **#{}** ({}{}): {outcome}.",
                 next.number,
+                ai(next),
                 code(&short(&next.cmd))
             )
         }
@@ -406,7 +438,7 @@ fn files_touched(md: &mut String, commands: &[&Command]) {
             c.number,
             actions.join(", "),
             result(c),
-            table_cell(&code(&short(&c.cmd)))
+            table_cell(&format!("{}{}", ai(c), code(&short(&c.cmd))))
         );
     }
     md.push('\n');
@@ -445,6 +477,10 @@ fn reproduce(md: &mut String, session: &Session, commands: &[&Command]) {
     md.push_str("## How to reproduce\n\n");
     let mut script: Vec<String> = Vec::new();
     let mut cwd: Option<&str> = None;
+    // With an assistant's commands imported, a comment says who ran each run
+    // of lines.
+    let mixed = commands.iter().any(|c| c.assistant().is_some());
+    let mut last_by: Option<Option<&str>> = None;
     for c in commands {
         if !c.finished() || c.exit_code != Some(0) {
             continue;
@@ -466,6 +502,14 @@ fn reproduce(md: &mut String, session: &Session, commands: &[&Command]) {
         // An editor that changed nothing recorded: nothing to repeat.
         if editor && session.meta.track_files && c.files.is_empty() {
             continue;
+        }
+        let by = c.assistant().map(|a| a.name.as_str());
+        if mixed && last_by != Some(by) {
+            script.push(match by {
+                Some(name) => format!("# run by the AI assistant ({name}):"),
+                None => "# run by the user:".to_string(),
+            });
+            last_by = Some(by);
         }
         if cwd != Some(c.cwd.as_str()) {
             script.push(format!("cd {}", shell_quote(&c.cwd)));
@@ -503,7 +547,22 @@ fn open_questions(md: &mut String, session: &Session, commands: &[&Command]) {
     md.push_str("## Open questions\n\n");
     let mut items = Vec::new();
     for c in commands {
-        if !c.finished() {
+        if c.background() {
+            items.push(format!(
+                "**#{}** {}{} was left running in the background: its result is not in the session.",
+                c.number,
+                ai(c),
+                code(&short(&c.cmd))
+            ));
+        } else if !c.finished() && c.assistant().is_some() {
+            items.push(format!(
+                "**#{}** {}{} has no result in the assistant's transcript: was it still \
+                 running when it was imported?",
+                c.number,
+                ai(c),
+                code(&short(&c.cmd))
+            ));
+        } else if !c.finished() {
             items.push(format!(
                 "**#{}** {} never finished: did it hang, or did the session end while it ran?",
                 c.number,
@@ -620,6 +679,9 @@ fn took(c: &Command) -> String {
 }
 
 fn result(c: &Command) -> String {
+    if c.background() {
+        return "in background".into();
+    }
     match (c.finished(), c.exit_code) {
         (false, _) => "never finished".into(),
         (true, Some(0)) => "ok".into(),
@@ -627,6 +689,15 @@ fn result(c: &Command) -> String {
         (true, Some(127)) => "not found (127)".into(),
         (true, Some(n)) => format!("exit {n}"),
         (true, None) => "unknown".into(),
+    }
+}
+
+/// The mark before a command an AI assistant ran.
+fn ai(c: &Command) -> &'static str {
+    if c.assistant().is_some() {
+        "**AI** "
+    } else {
+        ""
     }
 }
 
@@ -763,6 +834,7 @@ mod tests {
             output: CleanOutput::default(),
             files: Vec::new(),
             diff: None,
+            by: crate::report::By::User,
         }
     }
 

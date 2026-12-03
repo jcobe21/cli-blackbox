@@ -70,7 +70,9 @@ fn stamp(p: Paint, at: Timestamp, start: Timestamp) -> String {
 
 /// Status text and the colour to draw it in.
 fn status(c: &Command) -> (String, fn(Paint, &str) -> String) {
-    if !c.finished() {
+    if c.background() {
+        ("bg".into(), Paint::yellow)
+    } else if !c.finished() {
         ("…".into(), Paint::yellow)
     } else if c.interrupted() {
         ("⚡".into(), Paint::yellow)
@@ -217,9 +219,15 @@ pub fn show(
                     cwd = Some(&c.cwd);
                 }
                 let (text, paint) = status(c);
+                // Commands an AI assistant ran (`bbx import`) are marked.
+                let by = if c.assistant().is_some() {
+                    p.bold("AI ")
+                } else {
+                    String::new()
+                };
                 writeln!(
                     out,
-                    "{}  {}  {}  {}",
+                    "{}  {}  {}  {by}{}",
                     stamp(p, c.started_at, start),
                     p.dim(&format!("{:>width$}", duration_text(c))),
                     paint(p, &format!("{text:<3}")),
@@ -350,6 +358,7 @@ mod tests {
             output: CleanOutput::default(),
             files: Vec::new(),
             diff: None,
+            by: crate::report::By::User,
         }
     }
 

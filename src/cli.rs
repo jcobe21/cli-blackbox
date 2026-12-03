@@ -28,6 +28,8 @@ Quick start:
   bbx show last                   the timeline of the latest session
   bbx report <id>                 write report.md, a readable account
   bbx report last                 ...of the most recent session
+  bbx import claude-code --latest
+                                  add what Claude Code ran to the last session
 
 Sessions are kept in ~/.local/share/cli-blackbox/sessions/<id>/
 (on macOS in ~/Library/Application Support/cli-blackbox/sessions/<id>/):
@@ -117,6 +119,9 @@ Status:
   \u{2717} N    failed with exit status N
   \u{26A1}      interrupted with Ctrl-C
   \u{2026}      never finished (still running, or the recording was cut off)
+  bg     left running in the background by an AI assistant
+
+Commands an AI assistant ran, added with `bbx import`, are marked AI.
 
 Works on sessions that are still recording or were cut off.
 Colour is used only when writing to a terminal and NO_COLOR is not set.";
@@ -270,6 +275,48 @@ Examples:
   bbx attach --max-size 200M /var/log/deploy.log
   bbx attach --session last ~/Downloads/datasheet.pdf";
 
+const IMPORT_LONG_ABOUT: &str = "\
+Add the commands an AI assistant ran to a recorded session.
+
+While you work in a recorded shell, an AI coding assistant may run
+commands of its own. `bbx import` reads them from the assistant's
+transcript and adds them to a finished session, so `bbx show` and
+`bbx report` cover what both of you ran, in order, with the assistant's
+commands marked AI.
+
+Assistants:
+  claude-code   Claude Code (transcripts in ~/.claude/projects/)";
+
+const IMPORT_CLAUDE_CODE_LONG_ABOUT: &str = "\
+Add the shell commands Claude Code ran to a recorded session.
+
+Claude Code keeps each conversation in ~/.claude/projects/<folder>/<id>.jsonl
+($CLAUDE_CONFIG_DIR/projects if set). bbx reads the shell (Bash) commands
+from it, and from the transcripts of the subagents it started: the command,
+what Claude said it was for, the folder, when it was asked for and when the
+result came back, the exit status and the output Claude got (up to 64 KiB
+per command). Edits made through Claude's own file tools are not commands
+and are not imported.
+
+By default only commands asked for between the session's start and end are
+added; --all adds every command in the transcript. Commands that were
+refused and never ran are left out. Importing the same transcript again
+adds only what is new. The session must have finished recording.
+Commands are numbered by time together with yours, so an import can change
+the numbers `bbx show --cmd N` and the report use.
+
+The output is stored as Claude got it, in the session's events.jsonl; like
+the rest of the session, it is redacted in report.md, not on disk.
+
+The format of the transcripts is not documented and may change: lines bbx
+can't read are skipped with a warning.";
+
+const IMPORT_CLAUDE_CODE_AFTER_LONG_HELP: &str = "\
+Examples:
+  bbx import claude-code --latest
+  bbx import claude-code --latest --session 20261022-14
+  bbx import claude-code ~/.claude/projects/-home-user-api/<id>.jsonl --all";
+
 /// A flight recorder for technical terminal sessions.
 #[derive(Debug, Parser)]
 #[command(
@@ -404,6 +451,37 @@ pub enum Command {
         #[arg(long, long_help = REDACT_PII_LONG_HELP, conflicts_with = "no_redact")]
         redact_pii: bool,
     },
+    /// Add the commands an AI assistant ran to a recorded session.
+    #[command(long_about = IMPORT_LONG_ABOUT, subcommand_required = true)]
+    Import {
+        #[command(subcommand)]
+        from: ImportSource,
+    },
+}
+
+/// Assistants `bbx import` can read.
+#[derive(Debug, Subcommand)]
+pub enum ImportSource {
+    /// Shell commands from a Claude Code transcript.
+    #[command(
+        name = "claude-code",
+        long_about = IMPORT_CLAUDE_CODE_LONG_ABOUT,
+        after_long_help = IMPORT_CLAUDE_CODE_AFTER_LONG_HELP
+    )]
+    ClaudeCode {
+        /// Transcript file (~/.claude/projects/<folder>/<id>.jsonl).
+        #[arg(required_unless_present = "latest", value_name = "TRANSCRIPT")]
+        transcript: Option<PathBuf>,
+        /// Use the most recently changed transcript instead.
+        #[arg(long, conflicts_with = "transcript")]
+        latest: bool,
+        /// Session to add them to: an id from `bbx list`, or `last`.
+        #[arg(long, value_name = "ID", default_value = "last")]
+        session: String,
+        /// Also add commands from before the session started or after it ended.
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 /// When `bbx show` uses colour.
@@ -500,6 +578,11 @@ mod tests {
         insta::assert_snapshot!("note_long_help", help(&["bbx", "note", "--help"]));
         insta::assert_snapshot!("attach_long_help", help(&["bbx", "attach", "--help"]));
         insta::assert_snapshot!("report_long_help", help(&["bbx", "report", "--help"]));
+        insta::assert_snapshot!("import_long_help", help(&["bbx", "import", "--help"]));
+        insta::assert_snapshot!(
+            "import_claude_code_long_help",
+            help(&["bbx", "import", "claude-code", "--help"])
+        );
     }
 
     #[test]
@@ -515,6 +598,36 @@ mod tests {
         let cli = Cli::try_parse_from(["bbx", "note", "-"]).unwrap();
         assert!(matches!(cli.command, Command::Note { text, .. } if text == ["-"]));
         assert!(Cli::try_parse_from(["bbx", "note"]).is_err());
+    }
+
+    #[test]
+    fn import_needs_a_transcript_or_latest() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|c| c.command);
+        match parse(&["bbx", "import", "claude-code", "--latest"]).unwrap() {
+            Command::Import {
+                from:
+                    ImportSource::ClaudeCode {
+                        transcript,
+                        latest,
+                        session,
+                        all,
+                    },
+            } => {
+                assert_eq!(transcript, None);
+                assert!(latest && !all);
+                assert_eq!(session, "last");
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        assert!(parse(&["bbx", "import", "claude-code", "t.jsonl", "--all"]).is_ok());
+        let neither = parse(&["bbx", "import", "claude-code"]).unwrap_err();
+        assert_eq!(
+            neither.kind(),
+            clap::error::ErrorKind::MissingRequiredArgument
+        );
+        let both = parse(&["bbx", "import", "claude-code", "t.jsonl", "--latest"]).unwrap_err();
+        assert_eq!(both.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert!(parse(&["bbx", "import"]).is_err());
     }
 
     #[test]
