@@ -42,9 +42,9 @@ Two rules that keep the end-to-end tests reliable:
 
 ## Count
 
-**2026-12-03: 300 tests** (237 unit, 36 CLI, 27 end-to-end), none ignored.
+**2026-12-04: 322 tests** (256 unit, 39 CLI, 27 end-to-end), none ignored.
 The inventory below is the one from 2026-10-21; what the test pass of
-2026-11-27, the fixes of 2026-12-03 and M5 added is listed after it.
+2026-11-27, the fixes of 2026-12-03, M5 and `bbx import` added is listed after it.
 
 ## Inventory (104 tests, 2026-10-21)
 
@@ -220,6 +220,33 @@ in `tests/cli.rs`), and Anthropic tests use the key `test-key-not-real`.
   `--yes`, `--timeout`, `--max-prompt-chars` need `--llm`.
 - **Not tested yet:** a real Ollama and the real Anthropic API (by hand, before
   the release), and the consent prompt typed into a real terminal.
+
+## Added 2026-12-04 (`bbx import claude-code`, ADR 008)
+
+All fixtures are small synthetic transcripts written in the tests; no real
+transcript content is in the repository.
+
+| Test | Kind | Checks |
+|---|---|---|
+| `import::claude_code::tests::finds_the_shell_commands_and_their_results` | unit | `Bash` calls only (not `Read`, not `api-request-blob` copies), description, folder, session id, bad line numbers |
+| `…::outcomes`, `…timed_out_into_the_background…`, `…interrupted…` | unit | exit status from `is_error` / `Exit code N`, refused → not run, background (asked or timed out), interrupted, no result |
+| `…::no_output_marker_and_exit_code_lines`, `…invalid_utf8_and_odd_shapes…` | unit | `(Bash completed with no output)` dropped; odd shapes and invalid UTF-8 are bad lines, not errors |
+| `…::parse_never_panics_on_bytes`, `…parse_never_panics_on_odd_json` | property | any bytes, and JSON with any values in the fields read: no panic |
+| `import::tests::plan_keeps_what_ran_inside_the_session`, `a_second_import_adds_nothing` | unit | time window, refused calls, idempotent import, summary line |
+| `import::tests::events_keep_what_the_schema_says` | snapshot | the `assistant_command` JSON |
+| `import::tests::long_output_is_capped_at_line_breaks`, `latest_transcript_is_the_newest_file`, `bad_line_warning_lists_a_few` | unit | 64 KiB cap, `--latest`, subagent files, warning text |
+| `report::tests::assistant_commands_are_merged_by_time_and_numbered_with_the_users` | unit | merge by time, numbering, closing `exit` still dropped |
+| `report::tests::report_with_assistant_commands` | snapshot | the whole report with AI commands; token and password in their command and output redacted |
+| `report::llm::tests::assistant_commands_are_labelled_in_the_prompt` | unit | label, description through the sanitizer, background result |
+| `report::prop_tests` (extended) | property | `assistant_command` events, damaged too, never panic `show`/`report` |
+| `store::prop_tests::events_round_trip_through_serde` (extended) | property | the new event round-trips |
+| `cli::tests::import_needs_a_transcript_or_latest`, help snapshots | unit / snapshot | arguments, `bbx import --help`, `bbx import claude-code --help` |
+| `tests/cli.rs`: `import_claude_code_adds_the_assistants_commands_once`, `…latest_reads_the_newest_transcript`, `import_refuses_a_missing_transcript_and_a_missing_session` | CLI | the binary end to end: warning, summary, events, re-import, `--all`, `show`, `show --cmd`, redacted `report` |
+
+By hand: the debug binary imported six real transcripts into a throwaway
+session in a temporary `BBX_DATA_DIR` (deleted afterwards): up to 453 commands
+per file, no unreadable lines, under 1 s and 19 MB; a second import added
+nothing; `report` and `show` on the resulting 864-command session worked.
 
 ## Exploratory checks (2026-10-19)
 

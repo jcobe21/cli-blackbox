@@ -27,6 +27,7 @@ Legend: ✅ works and has an automated test · 🔎 checked by hand (scripted) o
 | `BBX_SESSION_SOCKET` | ✅ | Private Unix socket of the recorder (`$XDG_RUNTIME_DIR/bbx/`), removed on exit, SIGTERM and panic; a socket left by `kill -9` is tidied up (ADR 005). |
 | `bbx report <id>` | ✅ | Writes `report.md` in the session folder: a readable account, made on this machine without an LLM (see below). `bbx report last` for the most recent session. Secrets are redacted (see below). |
 | `bbx report --no-redact` / `--redact-pii` | ✅ | No redaction, said at the top of the report; or also redact emails and IPv4 addresses (`127.*` and `0.0.0.0` kept). |
+| `bbx import claude-code <transcript\|--latest>` | ✅ | Adds the shell commands Claude Code ran to a finished session (`--session`, default `last`); see below. |
 | `bbx report --llm ollama\|anthropic` | ✅ (fake server) | Also writes `report-llm.md`, an LLM write-up of the redacted session (see below). `report.md` is written first and is unchanged. Not yet run against a real Ollama or the real Anthropic API. |
 
 ## Recording (`bbx start`)
@@ -159,6 +160,25 @@ fake HTTP server on 127.0.0.1: no test uses a network or a real API key.
 | The API key is never printed, sent only over https (or to loopback), and never to another host (no redirects) | ✅ |
 | Output limit reached: the write-up says it may be cut off | ✅ |
 
+## AI assistant commands (`bbx import claude-code`)
+
+Added 2026-12-04, not released yet. Design and reasons:
+[ADR 008](decisions/008-assistant-command-import.md).
+
+| Feature | Status |
+|---|---|
+| Reads the `Bash` calls of a Claude Code transcript and their results: command, description, folder, time asked, time answered, exit status (`0`, `Exit code N`, or unknown) and output | ✅ |
+| `--latest`: newest transcript in `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects`; the subagents' transcripts (`<id>/subagents/*.jsonl`) are read too | ✅ |
+| Only commands asked for during the session (`--all` adds the rest); refused ones (permission denied, rejected, blocked) left out and counted | ✅ |
+| Importing the same transcript again adds only new commands (by tool-use id) | ✅ |
+| Only into a finished session, under the same lock as `note --session` | ✅ |
+| Output capped at 64 KiB (head and tail, cut at line breaks) | ✅ |
+| Unreadable lines (not JSON, a call without its command or time) skipped with one warning; never a panic on any input | ✅ (property test) |
+| `show`, `report` and the LLM prompt: in time order, numbered with the user's commands, marked **AI** / `AI` / "run by the AI assistant", with what the assistant said they were for | ✅ (snapshot) |
+| "How to reproduce" says who ran each run of lines; a command left in the background is "in background", not a failure | ✅ (snapshot) |
+| Redaction covers their command lines, descriptions and output | ✅ |
+| Real transcripts (6 files on the dev machine, up to 453 commands): no unreadable lines, under 1 s, re-import adds nothing | 🔎 |
+
 ## Listing (`bbx list`)
 
 | Feature | Status |
@@ -195,6 +215,11 @@ fake HTTP server on 127.0.0.1: no test uses a network or a real API key.
   are not tracked. Neither are names only the shell can work out (`$VAR`, `*.txt`).
 - **File tracking skips function definitions and `( … )` subshells**: bash reports
   them only after they ran.
+- **Imported AI commands:** times are when the assistant asked and when the
+  answer came back, so they include time spent waiting for your approval. Edits
+  made through the assistant's own file tools aren't commands and aren't
+  imported. An import renumbers the commands after it. `bbx list` counts only
+  your own commands. Claude Code's format is undocumented and may change.
 - **Diffs contain file content** (the changed lines and 3 lines of context). That
   is the point of `--track-files`; the report redacts them, the files in `diffs/`
   are kept as recorded.
