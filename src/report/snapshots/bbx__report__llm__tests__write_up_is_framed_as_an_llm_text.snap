@@ -1,0 +1,15 @@
+---
+source: src/report/llm.rs
+expression: "write_up(&p, &answer)"
+---
+# Checkout API test fails (LLM write-up)
+
+> Written by `llama3.2` (ollama) from the session's recorded timeline, after redaction (no secrets replaced). An LLM can get things wrong: check it against `report.md`. `bbx report 20261021-154840-checkout-api-test-fails --llm ollama --dry-run` shows the exact prompt.
+
+## Summary
+
+It worked (#3).
+
+---
+
+*Written by bbx 0.1.0 with ollama.*

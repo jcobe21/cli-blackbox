@@ -172,6 +172,21 @@ warnings, and its end; the full output stays in output.raw.
 
 The report is made on this machine, without an LLM.
 
+Optional LLM write-up: with --llm, bbx then also asks a model to write up
+the session (what was tried, root cause and fix, reproduction steps, open
+questions) into report-llm.md, next to report.md, which is written first
+and stays the same. The model gets the session trimmed and always
+redacted, even with --no-redact (that flag only concerns report.md).
+  --llm ollama      a local Ollama (http://localhost:11434, model llama3.2;
+                    BBX_OLLAMA_URL, BBX_OLLAMA_MODEL or --model change them)
+  --llm anthropic   Anthropic's API (key in ANTHROPIC_API_KEY, model
+                    claude-opus-5-5; BBX_ANTHROPIC_MODEL or --model change
+                    it, e.g. claude-sonnet-5-5 or claude-haiku-5-5)
+Before anything leaves this machine (Anthropic, or an Ollama elsewhere)
+bbx says where it goes and how much, and asks; without a terminal it
+needs --yes. --dry-run prints the exact prompt and sends nothing. If the
+model can't be reached, report.md is still there.
+
 Secrets are redacted: tokens and keys in known formats (GitHub, GitLab,
 Slack, Stripe, Google, AWS, OpenAI, Anthropic, npm, Vault, Hugging Face,
 JWTs, private keys with or without their BEGIN line), passwords in URLs,
@@ -190,7 +205,16 @@ everything exactly as recorded, so nothing is lost; don't share those.";
 
 const NO_REDACT_LONG_HELP: &str = "\
 Don't redact secrets: the report shows everything that was on screen,
-passwords and tokens included. It says so at the top.";
+passwords and tokens included. It says so at the top. The prompt for
+--llm is redacted anyway.";
+
+const REPORT_AFTER_LONG_HELP: &str = "\
+Examples:
+  bbx report last
+  bbx report last --llm ollama
+  bbx report last --llm ollama --model qwen2.5
+  bbx report last --llm anthropic --dry-run | less
+  bbx report 20261022-14 --llm anthropic --model claude-sonnet-5-5 --yes";
 
 const REDACT_PII_LONG_HELP: &str = "\
 Also redact email addresses and IPv4 addresses (127.x and 0.0.0.0 are
@@ -337,13 +361,40 @@ pub enum Command {
         shell: Shell,
     },
     /// Write a readable Markdown report of a session.
-    #[command(long_about = REPORT_LONG_ABOUT)]
+    #[command(long_about = REPORT_LONG_ABOUT, after_long_help = REPORT_AFTER_LONG_HELP)]
     Report {
         #[arg(help = "Session id, unique id prefix or `last`", long_help = SESSION_ID_HELP)]
         id: String,
-        /// Also have an LLM write up the report [not implemented yet].
-        #[arg(long, value_enum)]
+        /// Also have an LLM write up the session, into report-llm.md.
+        #[arg(long, value_enum, value_name = "PROVIDER")]
         llm: Option<LlmChoice>,
+        /// Model for --llm (default: llama3.2 for Ollama, claude-opus-5-5 for Anthropic).
+        #[arg(long, value_name = "NAME", requires = "llm")]
+        model: Option<String>,
+        /// Print the prompt --llm would send, and send nothing.
+        #[arg(long, requires = "llm")]
+        dry_run: bool,
+        /// Send to a remote model without asking (needed in scripts).
+        #[arg(short, long, requires = "llm", conflicts_with = "dry_run")]
+        yes: bool,
+        /// Largest prompt for --llm, in characters; long output is trimmed to fit.
+        #[arg(
+            long,
+            value_name = "N",
+            requires = "llm",
+            default_value_t = MAX_PROMPT_CHARS_DEFAULT,
+            value_parser = clap::value_parser!(u64).range(MAX_PROMPT_CHARS_MIN..)
+        )]
+        max_prompt_chars: u64,
+        /// Seconds the LLM may take to answer.
+        #[arg(
+            long,
+            value_name = "SECS",
+            requires = "llm",
+            default_value_t = crate::report::llm::DEFAULT_TIMEOUT.as_secs(),
+            value_parser = clap::value_parser!(u64).range(1..=3600)
+        )]
+        timeout: u64,
         /// Show secrets as recorded instead of redacting them.
         #[arg(long, long_help = NO_REDACT_LONG_HELP)]
         no_redact: bool,
@@ -388,6 +439,10 @@ fn parse_size(text: &str) -> Result<u64, String> {
     }
     Ok(bytes)
 }
+
+/// `--max-prompt-chars` default and minimum, from `report::llm`.
+const MAX_PROMPT_CHARS_DEFAULT: u64 = crate::report::llm::DEFAULT_MAX_PROMPT_CHARS as u64;
+const MAX_PROMPT_CHARS_MIN: u64 = crate::report::llm::MIN_PROMPT_CHARS as u64;
 
 /// LLM providers that can enrich a report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -526,5 +581,69 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn llm_options_need_llm() {
+        let parse = |args: &[&str]| Cli::try_parse_from(args).map(|c| c.command);
+        for flag in [
+            &["--model", "m"][..],
+            &["--dry-run"],
+            &["--yes"],
+            &["--timeout", "5"],
+            &["--max-prompt-chars", "9000"],
+        ] {
+            let mut args = vec!["bbx", "report", "x"];
+            args.extend_from_slice(flag);
+            let err = parse(&args).unwrap_err();
+            assert_eq!(
+                err.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "{flag:?}"
+            );
+        }
+        match parse(&["bbx", "report", "x", "--llm", "anthropic"]).unwrap() {
+            Command::Report {
+                llm,
+                model,
+                dry_run,
+                yes,
+                max_prompt_chars,
+                timeout,
+                ..
+            } => {
+                assert_eq!(llm, Some(LlmChoice::Anthropic));
+                assert_eq!(model, None);
+                assert!(!dry_run && !yes);
+                assert_eq!(max_prompt_chars, 48_000);
+                assert_eq!(timeout, 300);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let both = parse(&[
+            "bbx",
+            "report",
+            "x",
+            "--llm",
+            "ollama",
+            "--dry-run",
+            "--yes",
+        ]);
+        assert_eq!(
+            both.unwrap_err().kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
+        let small = parse(&[
+            "bbx",
+            "report",
+            "x",
+            "--llm",
+            "ollama",
+            "--max-prompt-chars",
+            "10",
+        ]);
+        assert!(small.is_err());
+        let slow = parse(&["bbx", "report", "x", "--llm", "ollama", "--timeout", "0"]);
+        assert!(slow.is_err());
     }
 }
