@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The static Linux (musl) binaries use mimalloc instead of musl's allocator:
+  `bbx report` and `bbx show` are 35–55 % faster on large sessions. Recording
+  speed is unchanged, and the binary is about 170 KB bigger (ADR 010).
 - A `$SHELL` other than bash or zsh is refused with a hint to run
   `SHELL=$(command -v zsh) bbx start ...` (was: "only bash is supported").
 

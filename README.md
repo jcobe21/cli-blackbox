@@ -250,6 +250,7 @@ on top). The decisions behind it are written down:
 - [ADR 007: LLM write-up](docs/decisions/007-llm-write-up.md)
 - [ADR 008: recording zsh](docs/decisions/008-zsh-support.md)
 - [ADR 009: importing an AI assistant's commands](docs/decisions/009-assistant-command-import.md)
+- [ADR 010: mimalloc in the static musl builds](docs/decisions/010-mimalloc-on-musl.md)
 
 More in [docs/features.md](docs/features.md) (what works today and known limits)
 and [docs/testing.md](docs/testing.md).

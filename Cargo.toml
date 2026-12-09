@@ -32,6 +32,11 @@ similar = "2.7.0"
 time = { version = "0.3.45", features = ["formatting", "parsing", "macros", "serde", "local-offset"] }
 ureq = { version = "3.5.2", default-features = false, features = ["rustls", "json"] }
 
+# Only in the static musl builds: musl's malloc is slow for the many small
+# allocations `report` and `show` make (ADR 010). glibc and macOS keep theirs.
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
 [dev-dependencies]
 assert_cmd = "2.2.2"
 insta = "1.49.0"

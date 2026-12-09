@@ -9,6 +9,12 @@ macro_rules! say {
     }};
 }
 
+// musl's allocator makes `bbx report` and `show` up to 2x slower; recording
+// itself is bound by terminal I/O and doesn't change (ADR 010).
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod annotate;
 mod cli;
 mod files;
