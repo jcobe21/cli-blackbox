@@ -933,11 +933,19 @@ fn an_unwritable_stderr_does_not_stop_the_recording() {
 
 fn an_unwritable_stderr_does_not_stop_the_recording_in(shell: Shell) {
     let bbx = env!("CARGO_BIN_EXE_bbx");
+    // Every write fails: /dev/full on Linux; macOS has none, so there a
+    // pipe whose reader has already gone (`:`), with stdout kept on the
+    // terminal. `pipefail` passes on bbx's status.
+    let launch = if cfg!(target_os = "linux") {
+        r#"exec "$0" start full 2>/dev/full"#
+    } else {
+        r#"set -o pipefail; exec 3>&1; { exec "$0" start full 2>&1 >&3 3>&-; } | :"#
+    };
     let mut s = Recorded::launch_program(
         shell,
         tempfile::tempdir().unwrap(),
         "/bin/bash",
-        &["-c", r#"exec "$0" start full 2>/dev/full"#, bbx],
+        &["-c", launch, bbx],
         "",
         &[],
     );

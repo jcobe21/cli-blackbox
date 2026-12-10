@@ -3,6 +3,24 @@
 use assert_cmd::Command;
 use predicates::prelude::*;
 
+/// Something every write to fails on: `/dev/full` ("no space left") on
+/// Linux; macOS has none, so there a pipe nobody reads ("broken pipe"). A
+/// file open only for reading won't do: Rust's stdout and stderr take its
+/// EBADF for success.
+fn unwritable() -> std::process::Stdio {
+    if cfg!(target_os = "linux") {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap()
+            .into()
+    } else {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        writer.into()
+    }
+}
+
 fn bbx() -> Command {
     Command::cargo_bin("bbx").unwrap()
 }
@@ -373,19 +391,13 @@ fn prefix_lookup_and_ambiguity() {
 fn an_unwritable_stderr_is_not_a_panic() {
     let data = tempfile::tempdir().unwrap();
     let dir = fixture(data.path(), "20261022-140000-demo", "Demo");
-    let full = || {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .unwrap()
-    };
     let run = |args: &[&str]| {
         std::process::Command::new(env!("CARGO_BIN_EXE_bbx"))
             .args(args)
             .env("BBX_DATA_DIR", data.path())
             .env_remove("BBX_SESSION_ID")
             .stdout(std::process::Stdio::null())
-            .stderr(full())
+            .stderr(unwritable())
             .status()
             .unwrap()
     };
@@ -530,13 +542,14 @@ fn completions_are_printed_for_every_shell() {
 
 #[test]
 fn completions_report_a_write_error_instead_of_panicking() {
-    let full = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/full")
-        .unwrap();
+    // A closed pipe is not an error for bbx (`bbx completions bash | head`).
+    if !cfg!(target_os = "linux") {
+        eprintln!("skipped: needs /dev/full");
+        return;
+    }
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_bbx"))
         .args(["completions", "bash"])
-        .stdout(full)
+        .stdout(unwritable())
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
