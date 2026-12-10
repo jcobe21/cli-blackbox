@@ -1,0 +1,15 @@
+---
+source: src/view/show.rs
+expression: out
+---
+Checkout API test fails
+lab-pc · 2026-10-21 13:48 · 1h 02m · 5 commands, 1 failed
+
+       in /home/user/fpga
++00:08   1s  ✓    make sim
++00:20   5s  ✗ 2  AI make test
++00:30   1s  bg   AI make sim-long
++00:40  10s  ⚡    AI ping -c 100 lab-board
++01:00       …    AI ls build
+
+Full account: bbx report 20261021-134840-checkout-api-test-fails
