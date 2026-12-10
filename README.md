@@ -83,8 +83,9 @@ downloaded with a browser needs `xattr -d com.apple.quarantine bbx` once.
 
 ### Windows
 
-Native Windows (PowerShell, cmd) is not supported: `bbx` records a Unix shell
-through a pseudo-terminal and shell hooks. Use it inside
+Native Windows is not supported yet: `bbx` records a Unix shell through a
+pseudo-terminal and shell hooks. Recording PowerShell natively is planned for
+v0.3. Until then, use it inside
 [WSL 2](https://learn.microsoft.com/windows/wsl/install) instead, where it is the
 plain Linux binary:
 
@@ -277,7 +278,7 @@ and [docs/testing.md](docs/testing.md).
 Early development; the interface may still change before 1.0. Supported today:
 Linux (x86_64, aarch64), macOS and Windows through WSL 2, **bash (3.2 or newer)
 and zsh**, with an optional LLM write-up (Ollama or Anthropic). Native Windows
-(PowerShell) is not planned for now. Planned: more export formats,
+(recording PowerShell) is planned for v0.3. Later: more export formats,
 collectors for domain logs. See the [changelog](CHANGELOG.md) for what each version contains.
 
 ## Contributing
