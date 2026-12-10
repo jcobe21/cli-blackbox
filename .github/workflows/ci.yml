@@ -29,6 +29,14 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install zsh (end-to-end tests run once per shell)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
+      # Ubuntu's /etc/zsh/zshrc runs compinit, which stops at a y/n question
+      # when the runner image has group-writable folders in fpath: make them
+      # safe the way `compaudit` asks, so the shell under test starts cleanly.
+      - name: Make zsh's completion folders safe for compinit
+        run: |
+          # compaudit exits 1 when it lists folders, and steps run with pipefail.
+          { zsh -c 'autoload -U compaudit; compaudit' || true; } | xargs -r sudo chmod g-w,o-w
+          zsh -c 'autoload -U compaudit; compaudit'
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
