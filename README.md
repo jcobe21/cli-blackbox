@@ -40,7 +40,7 @@ bbx report last --llm ollama              # optional: an LLM write-up too
 
 Linux (x86_64 and aarch64) and macOS (Apple silicon and Intel). On Linux `bbx`
 is a single static binary; on macOS it needs only the system libraries. No root
-and no runtime dependencies.
+and no runtime dependencies. On Windows, use WSL (see [Windows](#windows)).
 
 ### Download a release
 
@@ -80,6 +80,23 @@ downloaded with a browser needs `xattr -d com.apple.quarantine bbx` once.
   comes with macOS works, and so does a newer one from Homebrew.
 - Like `bash` typed in a terminal, a recorded bash reads `~/.bashrc`, not
   `~/.bash_profile`.
+
+### Windows
+
+Native Windows (PowerShell, cmd) is not supported: `bbx` records a Unix shell
+through a pseudo-terminal and shell hooks. Use it inside
+[WSL 2](https://learn.microsoft.com/windows/wsl/install) instead, where it is the
+plain Linux binary:
+
+- Inside your WSL distribution, follow the Linux steps above with
+  `TARGET=x86_64-unknown-linux-musl` (or `aarch64-unknown-linux-musl` on Arm
+  PCs).
+- `bbx` records the WSL shell (bash or zsh), not PowerShell. Windows programs
+  you start from it (`notepad.exe`, `git.exe`, …) are recorded like any other
+  command.
+- Sessions are stored in the Linux file system
+  (`~/.local/share/cli-blackbox/sessions/`). From Windows, open them at
+  `\\wsl$\<distro>\home\<user>\.local\share\cli-blackbox\sessions`.
 
 ### Build from source
 
@@ -258,8 +275,9 @@ and [docs/testing.md](docs/testing.md).
 ## Status and roadmap
 
 Early development; the interface may still change before 1.0. Supported today:
-Linux (x86_64, aarch64) and macOS, **bash (3.2 or newer) and zsh**, with an
-optional LLM write-up (Ollama or Anthropic). Planned: more export formats,
+Linux (x86_64, aarch64), macOS and Windows through WSL 2, **bash (3.2 or newer)
+and zsh**, with an optional LLM write-up (Ollama or Anthropic). Native Windows
+(PowerShell) is not planned for now. Planned: more export formats,
 collectors for domain logs. See the [changelog](CHANGELOG.md) for what each version contains.
 
 ## Contributing
