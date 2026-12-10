@@ -16,8 +16,11 @@ const OSC_NUMBER: &str = "6973";
 const BEL: u8 = 0x07;
 const ESC: u8 = 0x1b;
 /// A marker longer than this is not ours (or is broken); it is passed through
-/// instead of being buffered forever.
-const MAX_MARKER_LEN: usize = 64 * 1024;
+/// instead of being buffered forever. Generous, because a start marker holds
+/// the whole command line: a pasted here-document can be hundreds of KiB, and
+/// the shell writes the marker in pieces (zsh in small ones), so a lower cap
+/// dropped such commands.
+const MAX_MARKER_LEN: usize = 1024 * 1024;
 /// How much of a broken marker is kept in a `marker_error` event.
 const MAX_ERROR_RAW_LEN: usize = 256;
 
@@ -514,6 +517,23 @@ mod tests {
         for tail in [&b"\x1b"[..], b"\x1b]69", b"\x1b]6973;0123abc"] {
             assert_eq!(scan(&[tail]), [Piece::Output(tail.to_vec())]);
         }
+    }
+
+    #[test]
+    fn long_command_line_read_in_small_pieces_is_one_marker() {
+        // A 200 KiB pasted here-document, written by zsh in small pieces,
+        // was given back as output and its command lost (QA 2026-12-10).
+        let cmd = format!("cat <<EOF\\x0a{}\\x0aEOF", "L".repeat(200 * 1024));
+        let stream = marker(&format!("C;{cmd};/w"));
+        let chunks: Vec<&[u8]> = stream.chunks(1024).collect();
+        let pieces = scan(&chunks);
+        assert_eq!(pieces.len(), 1, "split into output and errors");
+        let Piece::Marker(Marker::CommandStart { cmd: got, cwd }) = &pieces[0] else {
+            panic!("not a start marker");
+        };
+        assert_eq!(got.len(), 200 * 1024 + 14);
+        assert!(got.starts_with("cat <<EOF\nLLL") && got.ends_with("LLL\nEOF"));
+        assert_eq!(cwd, "/w");
     }
 
     #[test]
