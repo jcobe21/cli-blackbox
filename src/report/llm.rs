@@ -952,7 +952,7 @@ fn block(c: &Command, tier: u8, local: UtcOffset, sanitize: &dyn Fn(&str) -> Str
             Some(why) => format!(
                 "run by the AI assistant ({}), to: {}",
                 sanitize(&a.name),
-                sanitize(why.trim())
+                sanitize(&why.split_whitespace().collect::<Vec<_>>().join(" "))
             ),
             None => format!("run by the AI assistant ({})", sanitize(&a.name)),
         });
@@ -1231,7 +1231,8 @@ mod tests {
     }
 
     /// A command an assistant ran says so, with what it was for, and the
-    /// description goes through the sanitizer like everything else.
+    /// description goes through the sanitizer like everything else. It is
+    /// put on one line, so it can't pass for a line of the prompt's own.
     #[test]
     fn assistant_commands_are_labelled_in_the_prompt() {
         let mut session = sample();
@@ -1247,7 +1248,7 @@ mod tests {
                 if c.number == 1 {
                     c.by = crate::report::By::Assistant(crate::report::Assistant {
                         name: "Claude Code".into(),
-                        description: Some("Run the simulation SECRET".into()),
+                        description: Some("Run the\n  simulation SECRET\n".into()),
                         background: false,
                     });
                 }
