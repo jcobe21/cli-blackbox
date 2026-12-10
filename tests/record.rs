@@ -1542,8 +1542,11 @@ add-zsh-hook zshexit my_exit
         assert!(log.ends_with("zshexit-ran\n"), "{log}");
 
         let screen = s.screen();
-        assert!(screen.contains("[~ hi]"), "{screen}");
-        assert!(screen.contains("[~ changed]"), "{screen}");
+        // `%~` shows `~` only when the shell's folder starts with $HOME. On
+        // macOS the temp folder is under /var, a link to /private/var, so
+        // there the prompt shows the full path: check only what follows it.
+        assert!(screen.contains(" hi]"), "{screen}");
+        assert!(screen.contains(" changed]"), "{screen}");
         assert!(screen.contains("<rp:1>"), "{screen}");
         assert!(!screen.contains("]6973;"), "{screen}");
         // Only in what `print` showed: no error from a bbx hook.
