@@ -42,8 +42,9 @@ Two rules that keep the end-to-end tests reliable:
 
 ## Count
 
-**2026-12-04, zsh, macOS and `bbx import` merged: 340 tests** (269 unit, 39 CLI, 32 end-to-end,
-19 of which run once per shell), none ignored.
+**2026-12-10, after the pre-release pass on `bbx import`: 343 tests** (272 unit, 39 CLI,
+32 end-to-end, 19 of which run once per shell), none ignored.
+On 2026-12-04 (zsh, macOS and `bbx import` merged): 340 (269 unit, 39 CLI, 32 end-to-end).
 Before them: 300 (237 unit, 36 CLI, 27 end-to-end). The inventory below is the one
 from 2026-10-21; what the test pass of 2026-11-27, the fixes of 2026-12-03, M5, zsh,
 old bash and `bbx import` added is listed after it.
@@ -281,6 +282,26 @@ By hand: the debug binary imported six real transcripts into a throwaway
 session in a temporary `BBX_DATA_DIR` (deleted afterwards): up to 453 commands
 per file, no unreadable lines, under 1 s and 19 MB; a second import added
 nothing; `report` and `show` on the resulting 864-command session worked.
+
+## Added 2026-12-10 (pre-release pass on `bbx import`)
+
+| Test | Kind | Checks |
+|---|---|---|
+| `report::tests::report_with_assistant_commands` (extended), `view::show::tests::assistant_commands_and_their_statuses` | snapshot | an interrupted AI command is "interrupted" / `⚡`, not failed; the summary counts background and interrupted commands |
+| `report::llm::tests::assistant_commands_are_labelled_in_the_prompt` (extended) | unit | interrupted result in the prompt; a description with line breaks stays on one line |
+| `import::tests::a_killed_session_ends_at_its_last_recorded_event` | unit | the time window of a killed session ignores events an earlier import added |
+| `import::claude_code::tests::a_lone_surrogate_does_not_lose_the_line` | unit | a result with half a surrogate pair is read, the half becomes U+FFFD |
+| `tests/record.rs`: `notes_can_be_added_after_the_session_ends` (extended) | end to end | import into a live session is refused with "end it (`exit`) and import afterwards" |
+
+By hand, with the debug binary and a scratch `XDG_DATA_HOME`: real transcripts
+of 0.7 to 26 MB (up to 466 calls, 8 subagent files, refused and background
+calls) imported with `--all`, `--latest` and into a session's time window;
+import ≤ 0.4 s, report ≤ 1.2 s, show ≤ 0.4 s; re-import added nothing; every
+report's code fences balanced. A synthetic transcript covered secrets in
+command, description and output (redacted in `report.md` and in
+`--llm ollama --dry-run`), backticks and fences in output, a 140 KiB output, control
+bytes and U+FFFD, interrupted, background and timed-out calls, a missing
+result, a truncated last line, an empty and a corrupt file.
 
 ## Exploratory checks (2026-10-19)
 
