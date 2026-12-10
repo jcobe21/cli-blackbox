@@ -52,7 +52,11 @@ jobs:
           components: clippy
           targets: x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - run: /bin/bash --version
+      # The tests record the bash and zsh found on PATH, where Homebrew's
+      # (bash 5) can come first. Put the system's shells first: macOS's own
+      # /bin/bash 3.2 and /bin/zsh are what most Mac users run.
+      - run: echo /bin >> "$GITHUB_PATH"
+      - run: command -v bash zsh && bash --version && zsh --version
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       # Intel Macs: build only (no Intel runner needed).

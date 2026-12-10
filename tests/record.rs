@@ -813,7 +813,10 @@ fn the_users_ps0_still_works_and_ours_never_shows() {
 /// (major, minor) of the bash the tests record, for the few things old bash
 /// (macOS ships 3.2) does differently even without bbx.
 fn bash_version() -> (u32, u32) {
-    let out = std::process::Command::new("/bin/bash")
+    // The bash on PATH, which `Recorded` runs: on a Mac that may be
+    // Homebrew's bash 5, not /bin/bash 3.2.
+    let bash = Shell::Bash.path().unwrap_or_else(|| "/bin/bash".into());
+    let out = std::process::Command::new(bash)
         .args(["-c", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"])
         .output()
         .unwrap();
