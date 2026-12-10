@@ -129,10 +129,13 @@ __bbx_precmd() {
 # command runs also comes here: that command is left "never finished"
 # (ADR 001) rather than given a made-up status, as bash.sh does. Ctrl-D at
 # the prompt runs no preexec, so nothing is running and nothing is sent.
+# zsh also runs zshexit when a subshell calls `exit` (`(exit 3)`,
+# `exit 5 | cat`, `{ exit 6 } &`): the shell itself goes on, so the line
+# isn't over (a background one could even end a later command).
 __bbx_zshexit() {
     local -i ret=$?
     emulate -L zsh
-    if (( __bbx_may_exit )); then
+    if (( __bbx_may_exit && ! ZSH_SUBSHELL )); then
         __bbx_done $ret
     fi
     return 0

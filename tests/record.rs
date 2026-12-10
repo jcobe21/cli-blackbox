@@ -1653,6 +1653,39 @@ fn zsh_records_exit_inside_a_line() {
     });
 }
 
+/// zsh runs `zshexit` hooks when a subshell calls `exit` too. That must not
+/// end the line early (wrong status, later output lost, a stray end marker),
+/// nor, from a background subshell, end the next command.
+#[test]
+fn zsh_exit_in_a_subshell_does_not_end_the_line() {
+    with_zsh(|| {
+        let mut s = Recorded::start(Shell::Zsh, "e2e zsh subshell exit", "");
+        let sub = run(&mut s, "(exit 3); echo after-sub");
+        assert_eq!(s.output_of(&sub).trim(), "after-sub");
+        let pipe = run(&mut s, "exit 5 | cat; echo after-pipe");
+        assert_eq!(s.output_of(&pipe).trim(), "after-pipe");
+        run(&mut s, "(sleep 0.3; exit 2) &");
+        let next = run(&mut s, "sleep 1; echo after-bg");
+        // zsh's job notice ("[1]  + exit 2 ...") may come first.
+        let next = s.output_of(&next);
+        assert!(next.trim().ends_with("after-bg"), "{next:?}");
+        s.type_line("exit");
+        assert_eq!(s.wait_for_exit(), 0);
+        let events = s.events();
+        assert_eq!(
+            commands(&events),
+            [
+                ("(exit 3); echo after-sub".into(), 0.into()),
+                ("exit 5 | cat; echo after-pipe".into(), 0.into()),
+                ("(sleep 0.3; exit 2) &".into(), 0.into()),
+                ("sleep 1; echo after-bg".into(), 0.into()),
+                ("exit".into(), 0.into()),
+            ]
+        );
+        assert!(of_type(&events, "marker_error").is_empty(), "{events:#?}");
+    });
+}
+
 /// Aliases are recorded as typed (preexec's `$1`), not expanded, as in bash.
 #[test]
 fn zsh_records_aliases_as_typed() {
