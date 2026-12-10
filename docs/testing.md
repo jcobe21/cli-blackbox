@@ -42,8 +42,7 @@ Two rules that keep the end-to-end tests reliable:
 
 ## Count
 
-**2026-12-10, after the pre-release pass on `bbx import`: 343 tests** (272 unit, 39 CLI,
-32 end-to-end, 19 of which run once per shell), none ignored.
+**2026-12-10, pre-release QA pass before v0.2.0: COUNT_TBD**
 On 2026-12-04 (zsh, macOS and `bbx import` merged): 340 (269 unit, 39 CLI, 32 end-to-end).
 Before them: 300 (237 unit, 36 CLI, 27 end-to-end). The inventory below is the one
 from 2026-10-21; what the test pass of 2026-11-27, the fixes of 2026-12-03, M5, zsh,
@@ -420,6 +419,24 @@ for the 4.4 MB `dnf` session; the report keeps its one `Curl error (35)` line).
   `ls`, `cd`, a `for` loop; `bbx show --output` exact, nothing left in the
   runtime dir.
 
+## QA pass before v0.2.0 (2026-12-10)
+
+A scripted PTY pass (`scripts/qa/ptydrv.py`) against bash 5.3 on the host and
+bash 3.2, 4.0–4.4, 5.0–5.2 in podman: failing commands, pipelines, multi-line
+commands, Ctrl-C on a command and on a half-typed line, `less` with a resize,
+`exit N`, Ctrl-D, `kill -9` of the recorder (session readable, `note
+--session` works, the next session tidies the socket), string and array
+`PROMPT_COMMAND` with `set -u` and a `DEBUG` trap, vi mode with a `bind -x`
+widget, bash-preexec 0.7, `bbx note`/`attach`, `--track-files`, and no
+`XDG_RUNTIME_DIR` with a long `TMPDIR`. Found and fixed: the user's `DEBUG`
+trap was dropped; bbx's prompt code set off timers in it; with bash-preexec
+on bash before 5.3 the first command, function definitions and subshells were
+lost. `tests/record.rs` passes in the same containers (4.3: the three known
+phantom tests). Four tests would have failed on macOS (`/dev/full`, BSD `ls`'s
+status, `/etc/zshrc`'s `HISTFILE`, a bash version check against `/bin/bash`
+while recording the bash on `PATH`); fixed, and the macOS CI job now puts
+`/bin` first on `PATH`.
+
 ## Not tested yet
 
 - File tracking on a slow or stuck filesystem (the 1 s switch-off has no test).
@@ -428,8 +445,9 @@ for the 4.4 MB `dnf` session; the report keeps its one `Curl error (35)` line).
   accepts it, and it is a design point to revisit, not a bug.
 - File tracking with `nano` and `vim` by a person (scripted `vi` only).
 - A disk filling up during a recording (the code warns at the end; no test).
-- Prompt frameworks that rewrite `PROMPT_COMMAND` (bash-preexec, starship).
+- starship, VS Code's and kitty's shell integration for bash (only their kind
+  of DEBUG trap is simulated in the tests; bash-preexec 0.7 was run for real).
 - zsh by a person in a real terminal, and with real oh-my-zsh, powerlevel10k and
   zsh-autosuggestions setups (simulated only); zsh older than 5.9; macOS's
-  system `zshrc` (the `HISTFILE` fix for it is not covered by a test).
+  real system `zshrc` (a copy of its `HISTFILE` line was tested in a container).
 - bbx on a real Mac by hand (CI runs the tests on macOS, see below).

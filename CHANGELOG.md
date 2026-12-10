@@ -59,6 +59,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A command line longer than about 64 KiB (a big pasted here-document) is
   recorded instead of being lost with two `marker_error` warnings; the limit
   is now 1 MiB.
+- bash: a `DEBUG` trap from your `~/.bashrc` (starship without bash-preexec,
+  VS Code's shell integration) keeps running in a recorded session; it was
+  replaced by bbx's. It no longer runs for bbx's own prompt code, which tools
+  that time commands took for the start of your next command.
+- bash before 5.3 with bash-preexec (atuin, iTerm2 and WezTerm shell
+  integration): the first command of each session, function definitions and
+  `( ... )` lines are recorded; they were lost.
+- The macOS release archives list the licenses of the crates only macOS
+  builds use.
 
 ## [0.1.0] - 2026-12-03
 

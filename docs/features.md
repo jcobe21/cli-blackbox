@@ -225,8 +225,12 @@ Added 2026-12-04, not released yet. Design and reasons:
   if saved to history. zsh reports them like any other line.
 - **Nested shells** (`ssh`, `sudo -i`, `docker exec`): their commands are recorded
   as one big command, not one by one.
-- **Tools that rewrite `PROMPT_COMMAND` at the first prompt** (e.g. bash-preexec,
-  used by some prompt themes) may change the hook order. Not tested yet.
+- **bash-preexec on bash before 5.3** (atuin, iTerm2 and WezTerm shell
+  integration): bbx records every line, but bash-preexec's own `preexec`
+  functions miss the first command of each recorded session.
+- **`bind -x` key bindings on bash 3.2** run code at the prompt that bash 3.2
+  doesn't mark as such: it is recorded as a command, and the next line typed
+  isn't. bash 4.0 and newer are not affected.
 - **`kill -9` of `bbx`** can't restore the terminal: type `reset` and press Enter.
 - **Ctrl-C pressed while `bbx` is starting** stops `bbx` itself, like any program.
 - **File tracking only sees files named in the command.** `make`, `git checkout`,

@@ -454,10 +454,12 @@ fn keeps_the_users_prompt_command_and_traps() {
     // as tools like direnv or starship install them.
     let bashrc = r#"
 PROMPT_COMMAND='echo "prompt-ran status=$?" >> ~/log;'
-trap 'echo debug-ran >> ~/debug' DEBUG
+trap 'echo "debug-ran $BASH_COMMAND" >> ~/debug' DEBUG
 trap 'echo exit-ran >> ~/log' EXIT
 "#;
     let mut s = Recorded::start(Shell::Bash, "e2e user hooks", bashrc);
+    s.type_line("echo typed-in-the-session");
+    s.wait_for_command("echo typed-in-the-session");
     s.type_line("false");
     s.wait_for_command("false");
     s.type_line("exit");
@@ -469,9 +471,97 @@ trap 'echo exit-ran >> ~/log' EXIT
     // The user's prompt code still sees the real exit status.
     assert!(log.contains("prompt-ran status=1\n"), "{log}");
     assert!(log.ends_with("exit-ran\n"));
-    assert!(fs::read_to_string(home.join("debug"))
-        .unwrap()
-        .contains("debug-ran"));
+    // The user's DEBUG trap still runs for what is typed in the session,
+    // not only while ~/.bashrc loads (it used to be dropped there).
+    let debug = fs::read_to_string(home.join("debug")).unwrap();
+    assert!(
+        debug.contains("debug-ran echo typed-in-the-session\n"),
+        "{debug}"
+    );
+}
+
+/// Tools like starship (without bash-preexec) and VS Code's shell
+/// integration take the first DEBUG trap after their prompt code as the
+/// start of the user's command. bbx's own prompt code comes after the
+/// user's, so it must not set that trap off.
+#[test]
+fn a_users_debug_trap_never_sees_bbx_prompt_code() {
+    let bashrc = r#"
+PROMPT_COMMAND='ready=1'
+trap '[[ ${ready-} == 1 ]] && { ready=0; echo "start: $BASH_COMMAND" >> ~/starts; }' DEBUG
+"#;
+    let mut s = Recorded::start(Shell::Bash, "e2e timed", bashrc);
+    run(&mut s, "echo one");
+    run(&mut s, "echo two");
+    s.type_line("exit");
+    assert_eq!(s.wait_for_exit(), 0);
+    let starts = fs::read_to_string(s.tmp.path().join("home/starts")).unwrap();
+    assert_eq!(
+        starts, "start: echo one\nstart: echo two\nstart: exit\n",
+        "{starts}"
+    );
+}
+
+/// Like bash-preexec before bash 5.3: a framework that installs its own
+/// DEBUG trap at the first prompt (replacing bbx's) and puts its prompt
+/// code before and after everything else in PROMPT_COMMAND. bbx puts its
+/// trap back, so nothing is lost: not the first line, not lines without a
+/// simple command, and empty lines or Ctrl-C at the prompt aren't commands.
+#[test]
+fn a_framework_that_replaces_the_debug_trap_later_is_followed() {
+    let bashrc = r#"
+__fw_precmd() { local s=$?; echo "post: $s" >> ~/fw; return $s; }
+__fw_ready() { __fw_r=1; }
+__fw_preexec() {
+    [[ ${__fw_r-} == 1 ]] || return 0
+    __fw_r=0
+    case $BASH_COMMAND in __fw_* | __bbx_*) return 0 ;; esac
+    echo "pre: $BASH_COMMAND" >> ~/fw
+}
+__fw_install() {
+    trap '__fw_preexec' DEBUG
+    PROMPT_COMMAND=__fw_precmd$'\n'${PROMPT_COMMAND//__fw_install/}$'\n'__fw_ready
+}
+declare -ft __fw_install
+PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__fw_install
+"#;
+    let mut s = Recorded::start(Shell::Bash, "e2e framework", bashrc);
+    run(&mut s, "false");
+    run(&mut s, "f() { return 3; }");
+    run(&mut s, "f");
+    run(&mut s, "(exit 5)");
+    s.type_line("");
+    s.wait_for_prompts(6);
+    s.type_keys("\x03");
+    s.wait_for_prompts(7);
+    run(&mut s, "true");
+    s.type_line("exit");
+    assert_eq!(s.wait_for_exit(), 0);
+
+    let events = s.events();
+    let expected = [
+        ("false", 1),
+        ("f() { return 3; }", 0),
+        ("f", 3),
+        ("(exit 5)", 5),
+        ("true", 0),
+        ("exit", 0),
+    ];
+    assert_eq!(
+        commands(&events),
+        expected
+            .iter()
+            .map(|&(c, x)| (c.to_string(), x.into()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        command_starts(&events),
+        expected.iter().map(|&(c, _)| c).collect::<Vec<_>>()
+    );
+    // The framework's own hooks keep working.
+    let fw = fs::read_to_string(s.tmp.path().join("home/fw")).unwrap();
+    assert!(fw.contains("pre: true\npost: 0\n"), "{fw}");
+    assert!(fw.contains("post: 5\n"), "{fw}");
 }
 
 #[test]
@@ -723,7 +813,10 @@ fn the_users_ps0_still_works_and_ours_never_shows() {
 /// (major, minor) of the bash the tests record, for the few things old bash
 /// (macOS ships 3.2) does differently even without bbx.
 fn bash_version() -> (u32, u32) {
-    let out = std::process::Command::new("/bin/bash")
+    // The bash on PATH, which `Recorded` runs: on a Mac that may be
+    // Homebrew's bash 5, not /bin/bash 3.2.
+    let bash = Shell::Bash.path().unwrap_or_else(|| "/bin/bash".into());
+    let out = std::process::Command::new(bash)
         .args(["-c", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"])
         .output()
         .unwrap();
@@ -843,11 +936,19 @@ fn an_unwritable_stderr_does_not_stop_the_recording() {
 
 fn an_unwritable_stderr_does_not_stop_the_recording_in(shell: Shell) {
     let bbx = env!("CARGO_BIN_EXE_bbx");
+    // Every write fails: /dev/full on Linux; macOS has none, so there a
+    // pipe whose reader has already gone (`:`), with stdout kept on the
+    // terminal. `pipefail` passes on bbx's status.
+    let launch = if cfg!(target_os = "linux") {
+        r#"exec "$0" start full 2>/dev/full"#
+    } else {
+        r#"set -o pipefail; exec 3>&1; { exec "$0" start full 2>&1 >&3 3>&-; } | :"#
+    };
     let mut s = Recorded::launch_program(
         shell,
         tempfile::tempdir().unwrap(),
         "/bin/bash",
-        &["-c", r#"exec "$0" start full 2>/dev/full"#, bbx],
+        &["-c", launch, bbx],
         "",
         &[],
     );
@@ -1481,8 +1582,10 @@ PROMPT='%(1V.[%1v].)$ '
         let mut s = Recorded::start(Shell::Zsh, "e2e zsh instant prompt", zshrc);
         let visible = run(&mut s, "echo visible");
         assert!(s.output_of(&visible).contains("visible"));
-        s.type_line("ls /does-not-exist");
-        assert_eq!(s.wait_for_command("ls /does-not-exist")["exit_code"], 2);
+        // grep, not ls: a missing file is status 1 for BSD ls (macOS) and 2
+        // for GNU ls; a grep error is 2 for both.
+        s.type_line("grep x /does-not-exist");
+        assert_eq!(s.wait_for_command("grep x /does-not-exist")["exit_code"], 2);
         s.type_line("exit");
         assert_eq!(s.wait_for_exit(), 2);
 
@@ -1497,7 +1600,7 @@ PROMPT='%(1V.[%1v].)$ '
             commands(&s.events()),
             [
                 ("echo visible".into(), 0.into()),
-                ("ls /does-not-exist".into(), 2.into()),
+                ("grep x /does-not-exist".into(), 2.into()),
                 ("exit".into(), 2.into()),
             ]
         );
@@ -1576,9 +1679,15 @@ fn zsh_loads_the_users_files_and_gives_zdotdir_back() {
         let zdot = home.join("zdot");
         assert_eq!(printed(&s, show[0]), zdot.to_str().unwrap());
         assert_eq!(printed(&s, show[1]), "scalar-export");
-        // The HISTFILE the user had, not one in bbx's folder.
+        // The HISTFILE plain zsh would have, not one in bbx's folder: the
+        // user's, or the one the system zshrc sets in their ZDOTDIR (macOS).
         let histfile = s.tmp.path().join("history");
-        assert_eq!(printed(&s, show[2]), histfile.to_str().unwrap());
+        let expected = if system_zshrc_sets_histfile() {
+            zdot.join(".zsh_history")
+        } else {
+            histfile
+        };
+        assert_eq!(printed(&s, show[2]), expected.to_str().unwrap());
         assert_eq!(
             fs::read_to_string(home.join("log")).unwrap(),
             "env-ran\nrc-ran\n"
@@ -1631,6 +1740,26 @@ fn zsh_loads_the_users_files_and_gives_zdotdir_back() {
         assert!(home.join(".zcompdump").exists());
         assert_no_zdotdir_left(&s);
     });
+}
+
+/// True if the system's zshrc sets HISTFILE to `$ZDOTDIR/.zsh_history`
+/// even when it is set already, as macOS's `/etc/zshrc` does. Asks a plain
+/// interactive zsh with an empty ZDOTDIR.
+fn system_zshrc_sets_histfile() -> bool {
+    let tmp = tempfile::tempdir().unwrap();
+    let zdot = tmp.path().join("zdot");
+    fs::create_dir(&zdot).unwrap();
+    let out = std::process::Command::new(Shell::Zsh.path().unwrap())
+        .args(["-i", "-c", "print -r -- ${HISTFILE-none}"])
+        .env("HOME", tmp.path())
+        .env("ZDOTDIR", &zdot)
+        .env("HISTFILE", tmp.path().join("history"))
+        .env_remove("VTE_VERSION")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let histfile = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    histfile == zdot.join(".zsh_history").to_str().unwrap()
 }
 
 /// bbx's ZDOTDIR folders (`bbx-*.zsh`) left in the runtime dir.
