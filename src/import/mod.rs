@@ -55,7 +55,10 @@ pub fn claude_code(options: &Options) -> Result<()> {
             path
         }
     };
-    let session = annotate::finished_session(&options.session)?;
+    // Only the recorder writes to a live session (ADR 005), and the
+    // transcript is complete only afterwards anyway.
+    let session =
+        annotate::finished_session(&options.session, "end it (`exit`) and import afterwards")?;
     let window = if options.all {
         None
     } else {

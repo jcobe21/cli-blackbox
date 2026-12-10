@@ -104,7 +104,8 @@ pub fn attach(path: &Path, force: bool, max_size: u64, session: Option<&str>) ->
 
 fn target(session: Option<&str>, what: &str) -> Result<Target> {
     if let Some(id) = session {
-        return finished_session(id).map(Target::Finished);
+        return finished_session(id, "run this inside it, without `--session`")
+            .map(Target::Finished);
     }
     if let Some(socket) = std::env::var_os(ipc::SOCKET_ENV).filter(|s| !s.is_empty()) {
         return Ok(Target::Live(PathBuf::from(socket)));
@@ -144,10 +145,11 @@ fn send(socket: &Path, request: &Request, timeout: Duration) -> Result<u64> {
     }
 }
 
-/// The session `id` names, if notes can be added to it from outside: it
+/// The session `id` names, if events can be added to it from outside: it
 /// must not be recording any more. A session without `session_end` whose
-/// socket nobody answers on was killed; adding to it is fine.
-pub(crate) fn finished_session(id: &str) -> Result<SessionDir> {
+/// socket nobody answers on was killed; adding to it is fine. `advice`
+/// says what to do instead while it records.
+pub(crate) fn finished_session(id: &str, advice: &str) -> Result<SessionDir> {
     let session = store::find_session(&store::sessions_dir(&store::data_dir()?), id)?;
     let read = store::read_events(&session.path.join(EVENTS_FILE))?;
     let ended = read
@@ -155,10 +157,7 @@ pub(crate) fn finished_session(id: &str) -> Result<SessionDir> {
         .iter()
         .any(|e| matches!(e.kind, EventKind::SessionEnd { .. }));
     if !ended && ipc::is_listening(&ipc::socket_path(&session.id)) {
-        bail!(
-            "session {} is still being recorded; run this inside it, without `--session`",
-            session.id
-        );
+        bail!("session {} is still being recorded; {advice}", session.id);
     }
     Ok(session)
 }
