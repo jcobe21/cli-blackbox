@@ -1,6 +1,6 @@
 # 008 — Recording zsh
 
-- **Status:** proposed (2026-12-03)
+- **Status:** accepted (2026-12-10)
 
 ## Context
 

@@ -1,7 +1,6 @@
 # 009 — Importing the commands an AI assistant ran
 
-- **Status:** proposed (2026-12-04). Implemented on a branch for v0.2; needs
-  the owner's approval because it adds an event type.
+- **Status:** accepted (2026-12-10)
 
 ## Context
 
