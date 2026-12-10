@@ -273,3 +273,7 @@ Added 2026-12-04, not released yet. Design and reasons:
   are not streamed, so a very slow one hits `--timeout`.
 - **Partly tested by a person:** the first manual run (2026-10-20) passed; the
   rest of the manual checklist in [testing.md](testing.md) closes M1.
+
+- **Imported AI commands can show exit 0 after a failure:** when Claude Code
+  doesn't treat a non-zero exit as an error (a `grep` with no match), its
+  transcript holds no exit code, so `bbx import` records 0.

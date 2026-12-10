@@ -42,7 +42,8 @@ Two rules that keep the end-to-end tests reliable:
 
 ## Count
 
-**2026-12-10, pre-release QA pass before v0.2.0: COUNT_TBD**
+**2026-12-10, after the pre-release QA pass (zsh, bash and macOS, `bbx import`): 348 tests**
+(273 unit, 39 CLI, 36 end-to-end, 19 of which run once per shell), none ignored.
 On 2026-12-04 (zsh, macOS and `bbx import` merged): 340 (269 unit, 39 CLI, 32 end-to-end).
 Before them: 300 (237 unit, 36 CLI, 27 end-to-end). The inventory below is the one
 from 2026-10-21; what the test pass of 2026-11-27, the fixes of 2026-12-03, M5, zsh,

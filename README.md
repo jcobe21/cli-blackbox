@@ -194,7 +194,9 @@ The assistant's commands (with what it said they were for, exit status and
 output, up to 64 KiB per command) are placed in the timeline by time and marked
 **AI** in `bbx show`, the report and the LLM write-up; "How to reproduce" says
 who ran what. A command it left in the background or that was interrupted has
-no exit status and doesn't count as failed. Only commands from within the
+no exit status and doesn't count as failed. When Claude Code didn't treat a
+non-zero exit as an error (a `grep` that found nothing, say), its transcript
+has no exit code, and the command is shown as exit 0. Only commands from within the
 session's start and end are added (`--all` adds the rest), and only once the
 session has ended; commands that were refused are left out, and importing again
 adds only what is new. `--latest` looks in `$CLAUDE_CONFIG_DIR/projects` when
