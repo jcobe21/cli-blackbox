@@ -53,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bash 3.2 to 4.2, nor with `set -T` on any version.
 - The session socket fits macOS's shorter limit for socket paths (104 bytes);
   without `XDG_RUNTIME_DIR` it goes in a private folder in the temp dir.
+- A command line longer than about 64 KiB (a big pasted here-document) is
+  recorded instead of being lost with two `marker_error` warnings; the limit
+  is now 1 MiB.
 
 ## [0.1.0] - 2026-12-03
 
