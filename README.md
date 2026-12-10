@@ -191,11 +191,14 @@ bbx report last
 ```
 
 The assistant's commands (with what it said they were for, exit status and
-output) are placed in the timeline by time and marked **AI** in `bbx show`, the
-report and the LLM write-up; "How to reproduce" says who ran what. Only commands
-from within the session's start and end are added (`--all` adds the rest);
-commands that were refused are left out, and importing again adds only what is
-new. Redaction applies to them like to everything else in the report. Claude
+output, up to 64 KiB per command) are placed in the timeline by time and marked
+**AI** in `bbx show`, the report and the LLM write-up; "How to reproduce" says
+who ran what. A command it left in the background or that was interrupted has
+no exit status and doesn't count as failed. Only commands from within the
+session's start and end are added (`--all` adds the rest), and only once the
+session has ended; commands that were refused are left out, and importing again
+adds only what is new. `--latest` looks in `$CLAUDE_CONFIG_DIR/projects` when
+that is set. Redaction applies to them like to everything else in the report. Claude
 Code's transcript format is undocumented, so lines bbx can't read are skipped
 with a warning ([ADR 009](docs/decisions/009-assistant-command-import.md)).
 
