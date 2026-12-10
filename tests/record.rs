@@ -1669,9 +1669,15 @@ fn zsh_loads_the_users_files_and_gives_zdotdir_back() {
         let zdot = home.join("zdot");
         assert_eq!(printed(&s, show[0]), zdot.to_str().unwrap());
         assert_eq!(printed(&s, show[1]), "scalar-export");
-        // The HISTFILE the user had, not one in bbx's folder.
+        // The HISTFILE plain zsh would have, not one in bbx's folder: the
+        // user's, or the one the system zshrc sets in their ZDOTDIR (macOS).
         let histfile = s.tmp.path().join("history");
-        assert_eq!(printed(&s, show[2]), histfile.to_str().unwrap());
+        let expected = if system_zshrc_sets_histfile() {
+            zdot.join(".zsh_history")
+        } else {
+            histfile
+        };
+        assert_eq!(printed(&s, show[2]), expected.to_str().unwrap());
         assert_eq!(
             fs::read_to_string(home.join("log")).unwrap(),
             "env-ran\nrc-ran\n"
@@ -1724,6 +1730,26 @@ fn zsh_loads_the_users_files_and_gives_zdotdir_back() {
         assert!(home.join(".zcompdump").exists());
         assert_no_zdotdir_left(&s);
     });
+}
+
+/// True if the system's zshrc sets HISTFILE to `$ZDOTDIR/.zsh_history`
+/// even when it is set already, as macOS's `/etc/zshrc` does. Asks a plain
+/// interactive zsh with an empty ZDOTDIR.
+fn system_zshrc_sets_histfile() -> bool {
+    let tmp = tempfile::tempdir().unwrap();
+    let zdot = tmp.path().join("zdot");
+    fs::create_dir(&zdot).unwrap();
+    let out = std::process::Command::new(Shell::Zsh.path().unwrap())
+        .args(["-i", "-c", "print -r -- ${HISTFILE-none}"])
+        .env("HOME", tmp.path())
+        .env("ZDOTDIR", &zdot)
+        .env("HISTFILE", tmp.path().join("history"))
+        .env_remove("VTE_VERSION")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let histfile = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    histfile == zdot.join(".zsh_history").to_str().unwrap()
 }
 
 /// bbx's ZDOTDIR folders (`bbx-*.zsh`) left in the runtime dir.
