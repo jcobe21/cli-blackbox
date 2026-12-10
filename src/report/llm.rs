@@ -952,7 +952,7 @@ fn block(c: &Command, tier: u8, local: UtcOffset, sanitize: &dyn Fn(&str) -> Str
             Some(why) => format!(
                 "run by the AI assistant ({}), to: {}",
                 sanitize(&a.name),
-                sanitize(why.trim())
+                sanitize(&why.split_whitespace().collect::<Vec<_>>().join(" "))
             ),
             None => format!("run by the AI assistant ({})", sanitize(&a.name)),
         });
@@ -1060,6 +1060,9 @@ fn took(c: &Command) -> Option<String> {
 fn result(c: &Command) -> String {
     if c.background() {
         return "left running in the background (result unknown)".into();
+    }
+    if c.interrupted_without_status() {
+        return "interrupted (exit status unknown)".into();
     }
     match (c.finished(), c.exit_code) {
         (false, _) => "never finished".into(),
@@ -1228,7 +1231,8 @@ mod tests {
     }
 
     /// A command an assistant ran says so, with what it was for, and the
-    /// description goes through the sanitizer like everything else.
+    /// description goes through the sanitizer like everything else. It is
+    /// put on one line, so it can't pass for a line of the prompt's own.
     #[test]
     fn assistant_commands_are_labelled_in_the_prompt() {
         let mut session = sample();
@@ -1244,13 +1248,21 @@ mod tests {
                 if c.number == 1 {
                     c.by = crate::report::By::Assistant(crate::report::Assistant {
                         name: "Claude Code".into(),
-                        description: Some("Run the simulation SECRET".into()),
+                        description: Some("Run the\n  simulation SECRET\n".into()),
                         background: false,
                     });
                 }
             }
         }
+        let mut stopped = command(10, "ping -c 100 lab-board", 960, Some(970), 0);
+        stopped.exit_code = None;
+        stopped.by = crate::report::By::Assistant(crate::report::Assistant {
+            name: "Claude Code".into(),
+            description: None,
+            background: false,
+        });
         session.entries.push(Entry::Command(bg));
+        session.entries.push(Entry::Command(stopped));
         let hide = |text: &str| text.replace("SECRET", "[REDACTED]");
         let built = build_prompt(&session, offset(), 60_000, &hide);
         let user = &built.prompt.user;
@@ -1266,6 +1278,11 @@ mod tests {
                 "#9 · 16:03:40 · left running in the background (result unknown) · took 1.0s · \
                  in /home/dev/fpga · run by the AI assistant (Claude Code)\n"
             ),
+            "{user}"
+        );
+        // Interrupted: no exit status, but not a failure either.
+        assert!(
+            user.contains("#10 · 16:04:40 · interrupted (exit status unknown) · took 10.0s"),
             "{user}"
         );
     }

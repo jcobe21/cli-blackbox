@@ -12,8 +12,8 @@ expression: report
 
 ## Summary
 
-- 8 commands: 3 ok, 3 failed, 1 never finished.
-- 6 of them were run by an AI assistant (Claude Code), imported from its transcript and marked **AI**.
+- 9 commands: 3 ok, 3 failed, 1 interrupted, 1 in background, 1 never finished.
+- 7 of them were run by an AI assistant (Claude Code), imported from its transcript and marked **AI**.
 - File tracking was off: edits made with commands aren't recorded (`bbx start --track-files` records them).
 - 1 note.
 
@@ -30,6 +30,7 @@ expression: report
 | 6 | 14:05:40 | 1.0s | in background | **AI** `make sim-long` |
 | 7 | 14:06:00 | 1.0s | ok | `git diff` |
 | 8 | 14:06:30 |  | never finished | **AI** `ls build` |
+| 9 | 14:06:45 | 5.0s | interrupted | **AI** `ping -c 100 lab-board` |
 
 ## Commands
 
@@ -96,6 +97,14 @@ Command running in background with ID: b1
 
 No output.
 
+### 9. `ping -c 100 lab-board` (AI)
+
+14:06:45 · 5.0s · interrupted · run by Claude Code: Check the board answers
+
+```text
+64 bytes from lab-board: icmp_seq=1
+```
+
 ## What failed
 
 - **#1** `make test`: exit 2. Tried again in **#2** (**AI** `make test 2>&1 | tail -2`): it ended with exit 2.
@@ -119,6 +128,12 @@ No output.
   error: HTTP 401
   ```
 
+- **#9** **AI** `ping -c 100 lab-board`: interrupted. `ping` was not run again.
+
+  ```text
+  64 bytes from lab-board: icmp_seq=1
+  ```
+
 ## How to reproduce
 
 The commands that succeeded, in order. Failed attempts and commands that only look at things (`ls`, `cat`, …) are left out.
@@ -136,6 +151,7 @@ git diff
 
 - **#6** **AI** `make sim-long` was left running in the background: its result is not in the session.
 - **#8** **AI** `ls build` has no result in the assistant's transcript: was it still running when it was imported?
+- **#9** **AI** `ping -c 100 lab-board` was interrupted: on purpose, or because it hung?
 
 ---
 

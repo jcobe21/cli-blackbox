@@ -55,7 +55,10 @@ pub fn claude_code(options: &Options) -> Result<()> {
             path
         }
     };
-    let session = annotate::finished_session(&options.session)?;
+    // Only the recorder writes to a live session (ADR 005), and the
+    // transcript is complete only afterwards anyway.
+    let session =
+        annotate::finished_session(&options.session, "end it (`exit`) and import afterwards")?;
     let window = if options.all {
         None
     } else {
@@ -223,13 +226,15 @@ fn imported_ids(events: &Path) -> Result<HashSet<String>> {
 }
 
 /// The session's start and end. A session that never ended (killed) ends
-/// at its last recorded event.
+/// at its last recorded event. Events an earlier import added are stamped
+/// with the time of that import, so they don't count.
 fn window(meta: &Meta, session: &Path) -> Result<(Timestamp, Timestamp)> {
     let end = match meta.ended_at {
         Some(end) => end,
         None => store::read_events(&session.join(EVENTS_FILE))?
             .events
             .iter()
+            .filter(|e| !matches!(e.kind, EventKind::AssistantCommand(_)))
             .map(|e| e.ts)
             .max()
             .unwrap_or(meta.started_at),
@@ -372,6 +377,40 @@ mod tests {
              1 from outside the session's time (`--all` adds them), \
              1 that were refused and never ran"
         );
+    }
+
+    /// A killed session ends at its last recorded event, not at the time an
+    /// earlier import appended its commands.
+    #[test]
+    fn a_killed_session_ends_at_its_last_recorded_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = at(datetime!(2026-10-21 13:50:00 UTC));
+        let last = at(datetime!(2026-10-21 13:53:30 UTC));
+        let meta = Meta {
+            schema_version: store::SCHEMA_VERSION,
+            title: "killed".into(),
+            host: "lab-pc".into(),
+            user: "user".into(),
+            shell: "/bin/bash".into(),
+            cwd: "/home/user".into(),
+            started_at: start,
+            ended_at: None,
+            track_files: false,
+        };
+        let mut log = EventLog::create(&dir.path().join(EVENTS_FILE)).unwrap();
+        log.append_at(
+            last,
+            EventKind::Note {
+                text: "last thing recorded".into(),
+            },
+        )
+        .unwrap();
+        let first_import = plan(sample_calls(), None, &HashSet::new());
+        for kind in first_import.events {
+            log.append_at(at(datetime!(2026-10-21 18:00:00 UTC)), kind)
+                .unwrap();
+        }
+        assert_eq!(window(&meta, dir.path()).unwrap(), (start, last));
     }
 
     #[test]

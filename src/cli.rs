@@ -117,7 +117,7 @@ Notes (\u{1F4DD}) and attachments (\u{1F4CE}) appear in order, and in
 Status:
   \u{2713}      succeeded
   \u{2717} N    failed with exit status N
-  \u{26A1}      interrupted with Ctrl-C
+  \u{26A1}      interrupted (Ctrl-C, or an AI assistant's command was stopped)
   \u{2026}      never finished (still running, or the recording was cut off)
   bg     left running in the background by an AI assistant
 

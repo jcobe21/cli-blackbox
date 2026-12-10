@@ -478,6 +478,33 @@ mod tests {
         insta::assert_snapshot!(render(&sample(false), ShowOptions::default()));
     }
 
+    /// Imported commands are marked AI; one left in the background or
+    /// interrupted (no exit status in the transcript) has not failed.
+    #[test]
+    fn assistant_commands_and_their_statuses() {
+        let cwd = "/home/user/fpga";
+        let ai = |number, cmd: &str, start, end: Option<i64>, code, background| {
+            let mut c = command(number, cmd, cwd, start, end);
+            c.exit_code = code;
+            c.by = crate::report::By::Assistant(crate::report::Assistant {
+                name: "Claude Code".into(),
+                description: None,
+                background,
+            });
+            Entry::Command(c)
+        };
+        let entries = vec![
+            Entry::Command(command(1, "make sim", cwd, 8, Some(9))),
+            ai(2, "make test", 20, Some(25), Some(2), false),
+            ai(3, "make sim-long", 30, Some(31), None, true),
+            ai(4, "ping -c 100 lab-board", 40, Some(50), None, false),
+            ai(5, "ls build", 60, None, None, false),
+        ];
+        let out = render(&session(entries, true), ShowOptions::default());
+        insta::assert_snapshot!(out);
+        assert!(out.contains("5 commands, 1 failed"), "{out}");
+    }
+
     #[test]
     fn color_is_off_unless_asked() {
         let plain = render(&sample(true), ShowOptions::default());

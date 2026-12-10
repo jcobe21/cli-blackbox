@@ -23,15 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default zsh and `/bin/bash` 3.2 are recorded.
 - `bbx import claude-code <transcript|--latest> [--session <id>] [--all]` adds
   the shell commands Claude Code ran to a finished session, read from its
-  transcript in `~/.claude/projects/` (subagents included): command, what it was
+  transcript in `~/.claude/projects/` (or `$CLAUDE_CONFIG_DIR/projects`;
+  subagents included): command, what it was
   for, folder, times, exit status and output (up to 64 KiB). Only commands from
   the session's time are added unless `--all`; refused commands are left out;
   importing again adds only new ones. Unreadable transcript lines are skipped
   with a warning (ADR 009).
 - `bbx show`, `bbx report` and the `--llm` prompt include the assistant's
   commands in time order, numbered with the user's and marked **AI** / "run by
-  the AI assistant"; "How to reproduce" says who ran each part. Their command
-  lines, descriptions and output are redacted like the rest of the report.
+  the AI assistant"; "How to reproduce" says who ran each part. One left in
+  the background or interrupted has no exit status and is not counted as
+  failed. Their command lines, descriptions and output are redacted like the
+  rest of the report.
 - Event schema: new additive event type `assistant_command`.
 
 ### Changed

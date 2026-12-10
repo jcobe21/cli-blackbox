@@ -132,7 +132,9 @@ pub fn parse(reader: impl BufRead) -> io::Result<Parsed> {
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let ok = match serde_json::from_slice::<Value>(&line) {
+        let value = serde_json::from_slice::<Value>(&line)
+            .or_else(|_| serde_json::from_slice::<Value>(&lone_surrogates_replaced(&line)));
+        let ok = match value {
             Ok(Value::Object(object)) => read_line(&Value::Object(object), &mut parsed, &mut by_id),
             _ => false,
         };
@@ -141,6 +143,53 @@ pub fn parse(reader: impl BufRead) -> io::Result<Parsed> {
         }
     }
     Ok(parsed)
+}
+
+/// `line` with each `\uXXXX` escape of half a UTF-16 surrogate pair
+/// written as U+FFFD. JavaScript can cut a long output in the middle of an
+/// emoji, and `JSON.stringify` then writes the lone half, which serde
+/// refuses: without this the whole line, often a command's result, would
+/// be lost.
+fn lone_surrogates_replaced(line: &[u8]) -> Vec<u8> {
+    fn unit(bytes: &[u8]) -> Option<u16> {
+        let hex = std::str::from_utf8(bytes.get(..4)?).ok()?;
+        u16::from_str_radix(hex, 16).ok()
+    }
+    let is_high = |u: u16| (0xD800..0xDC00).contains(&u);
+    let is_low = |u: u16| (0xDC00..0xE000).contains(&u);
+    let mut out = Vec::with_capacity(line.len());
+    let mut i = 0;
+    while i < line.len() {
+        if line[i] != b'\\' {
+            out.push(line[i]);
+            i += 1;
+            continue;
+        }
+        // An escape: the backslash and the byte after it go together.
+        match (line.get(i + 1), line.get(i + 2..).and_then(unit)) {
+            (Some(b'u'), Some(u)) if is_high(u) || is_low(u) => {
+                let pair = is_high(u)
+                    && line.get(i + 6..i + 8) == Some(br"\u".as_slice())
+                    && line.get(i + 8..).and_then(unit).is_some_and(is_low);
+                if pair {
+                    out.extend_from_slice(&line[i..i + 12]);
+                    i += 12;
+                } else {
+                    out.extend_from_slice(br"\ufffd");
+                    i += 6;
+                }
+            }
+            (Some(&next), _) => {
+                out.extend_from_slice(&[b'\\', next]);
+                i += 2;
+            }
+            (None, _) => {
+                out.push(b'\\');
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 /// Takes what is wanted from one line; false if the line is damaged.
@@ -410,6 +459,33 @@ pub(crate) mod tests {
         let parsed = parse(bytes.as_slice()).unwrap();
         assert!(parsed.calls.is_empty());
         assert_eq!(parsed.bad_lines, [1, 2, 3, 4]);
+    }
+
+    /// Output cut in the middle of an emoji: the lone half is replaced, and
+    /// the call keeps its result.
+    #[test]
+    fn a_lone_surrogate_does_not_lose_the_line() {
+        let text = concat!(
+            r#"{"type":"assistant","timestamp":"2026-10-21T13:50:05Z","message":{"content":[{"type":"tool_use","id":"t","name":"Bash","input":{"command":"cat log"}}]}}"#,
+            "\n",
+            r#"{"type":"user","timestamp":"2026-10-21T13:50:06Z","message":{"content":[{"type":"tool_result","tool_use_id":"t","content":"ok \ud83d\ude00 cut \ud83d","is_error":false}]}}"#,
+            "\n",
+        );
+        let parsed = parse(text.as_bytes()).unwrap();
+        assert!(parsed.bad_lines.is_empty(), "{:?}", parsed.bad_lines);
+        assert_eq!(
+            parsed.calls[0].outcome(),
+            Outcome::Exited {
+                code: 0,
+                output: "ok \u{1f600} cut \u{fffd}".into()
+            }
+        );
+        // A low half alone, an escaped backslash before `u`, other escapes,
+        // and an escape cut off at the end.
+        assert_eq!(
+            lone_surrogates_replaced(br#""\ude00 \\ud83d \n \ud83d\"" \ud8"#),
+            br#""\ufffd \\ud83d \n \ufffd\"" \ud8"#
+        );
     }
 
     proptest! {

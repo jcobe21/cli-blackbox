@@ -1214,6 +1214,16 @@ fn notes_can_be_added_after_the_session_ends() {
         .assert()
         .failure()
         .stderr(predicates::str::contains("still being recorded"));
+    // `bbx import` can't run inside it either: it says to wait for the end.
+    let transcript = tempfile::NamedTempFile::new().unwrap();
+    s.outside()
+        .args(["import", "claude-code"])
+        .arg(transcript.path())
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "is still being recorded; end it (`exit`) and import afterwards",
+        ));
     s.type_line("exit");
     s.wait_for_exit();
     let before = s.events().len();

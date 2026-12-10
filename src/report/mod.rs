@@ -143,9 +143,10 @@ impl Command {
     }
 
     /// Ended with a status other than success or Ctrl-C. A command left in
-    /// the background has no status yet, so it hasn't failed.
+    /// the background has no status yet, and one the user interrupted was
+    /// stopped, so neither has failed.
     pub fn failed(&self) -> bool {
-        self.finished() && !matches!(self.exit_code, Some(0) | Some(130)) && !self.background()
+        self.finished() && self.exit_code != Some(0) && !self.interrupted() && !self.background()
     }
 
     /// The assistant that ran it, if it wasn't the user.
@@ -161,9 +162,20 @@ impl Command {
         self.assistant().is_some_and(|a| a.background)
     }
 
-    /// Stopped with Ctrl-C (bash reports 128 + SIGINT).
+    /// Stopped with Ctrl-C (bash reports 128 + SIGINT), or an assistant's
+    /// command that was interrupted.
     pub fn interrupted(&self) -> bool {
-        self.exit_code == Some(130)
+        self.exit_code == Some(130) || self.interrupted_without_status()
+    }
+
+    /// An assistant's command that ended without an exit status and wasn't
+    /// left in the background: `bbx import` stores an interrupted command
+    /// that way, as its transcript gives no status (ADR 009).
+    pub fn interrupted_without_status(&self) -> bool {
+        self.assistant().is_some()
+            && self.finished()
+            && self.exit_code.is_none()
+            && !self.background()
     }
 }
 
@@ -1023,10 +1035,10 @@ mod tests {
     }
 
     /// A finished session in which the user ran `make test` (failed), wrote
-    /// a note and ran `git diff`, with six commands of an AI assistant
+    /// a note and ran `git diff`, with seven commands of an AI assistant
     /// imported after it ended, as `bbx import` adds them: a failed retry,
     /// one with a token and a password, a fix, a passing run, one left in
-    /// the background and one with no result.
+    /// the background, one with no result and one that was interrupted.
     fn session_with_assistant() -> (tempfile::TempDir, SessionDir) {
         use time::macros::datetime;
         let at = |minute: i64, second: i64| {
@@ -1195,6 +1207,16 @@ mod tests {
                 false,
                 String::new(),
             ),
+            (
+                "t7",
+                "ping -c 100 lab-board",
+                Some("Check the board answers"),
+                at(6, 45),
+                Some(at(6, 50)),
+                None,
+                false,
+                "64 bytes from lab-board: icmp_seq=1\n".to_string(),
+            ),
         ];
         for (id, cmd, description, start, end, code, background, output) in assistant {
             log.append_at(
@@ -1256,6 +1278,7 @@ mod tests {
                 "6 AI make sim-long",
                 "7 git diff",
                 "8 AI ls build",
+                "9 AI ping -c",
             ]
             .map(|r| r.replace("[fake]", &fake_token()))
         );

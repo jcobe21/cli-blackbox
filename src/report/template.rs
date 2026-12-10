@@ -171,8 +171,13 @@ fn summary(md: &mut String, session: &Session, commands: &[&Command]) {
     let parts: Vec<String> = [
         (count(|c| c.finished() && c.exit_code == Some(0)), "ok"),
         (count(Command::failed), "failed"),
-        (count(Command::interrupted), "stopped with Ctrl-C"),
-        (count(|c| !c.finished()), "never finished"),
+        (count(|c| c.exit_code == Some(130)), "stopped with Ctrl-C"),
+        (count(Command::interrupted_without_status), "interrupted"),
+        (count(Command::background), "in background"),
+        (
+            count(|c| !c.finished() && !c.background()),
+            "never finished",
+        ),
     ]
     .into_iter()
     .filter(|(n, _)| *n > 0)
@@ -570,9 +575,15 @@ fn open_questions(md: &mut String, session: &Session, commands: &[&Command]) {
             ));
         } else if c.interrupted() {
             items.push(format!(
-                "**#{}** {} was stopped with Ctrl-C: on purpose, or because it hung?",
+                "**#{}** {}{} was {}: on purpose, or because it hung?",
                 c.number,
-                code(&short(&c.cmd))
+                ai(c),
+                code(&short(&c.cmd)),
+                if c.interrupted_without_status() {
+                    "interrupted"
+                } else {
+                    "stopped with Ctrl-C"
+                }
             ));
         }
     }
@@ -681,6 +692,9 @@ fn took(c: &Command) -> String {
 fn result(c: &Command) -> String {
     if c.background() {
         return "in background".into();
+    }
+    if c.interrupted_without_status() {
+        return "interrupted".into();
     }
     match (c.finished(), c.exit_code) {
         (false, _) => "never finished".into(),

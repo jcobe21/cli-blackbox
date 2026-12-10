@@ -12,7 +12,7 @@ Notes (📝) and attachments (📎) appear in order, and in
 Status:
   ✓      succeeded
   ✗ N    failed with exit status N
-  ⚡      interrupted with Ctrl-C
+  ⚡      interrupted (Ctrl-C, or an AI assistant's command was stopped)
   …      never finished (still running, or the recording was cut off)
   bg     left running in the background by an AI assistant
 

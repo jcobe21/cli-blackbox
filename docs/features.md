@@ -179,9 +179,13 @@ Added 2026-12-04, not released yet. Design and reasons:
 | Output capped at 64 KiB (head and tail, cut at line breaks) | ✅ |
 | Unreadable lines (not JSON, a call without its command or time) skipped with one warning; never a panic on any input | ✅ (property test) |
 | `show`, `report` and the LLM prompt: in time order, numbered with the user's commands, marked **AI** / `AI` / "run by the AI assistant", with what the assistant said they were for | ✅ (snapshot) |
-| "How to reproduce" says who ran each run of lines; a command left in the background is "in background", not a failure | ✅ (snapshot) |
+| "How to reproduce" says who ran each run of lines; a command left in the background is "in background" and an interrupted one "interrupted", neither a failure; the summary counts both | ✅ (snapshot) |
+| Into a session that is still recording: refused, with the advice to end it first | ✅ (end to end) |
+| A killed session (no end time) ends at its last recorded event, not at an earlier import | ✅ |
+| A result line with half an emoji (a lone UTF-16 surrogate escape, from output cut by Claude Code) is still read | ✅ |
 | Redaction covers their command lines, descriptions and output | ✅ |
 | Real transcripts (6 files on the dev machine, up to 453 commands): no unreadable lines, under 1 s, re-import adds nothing | 🔎 |
+| Pre-release pass 2026-12-10: real transcripts up to 26 MB and 466 calls with 8 subagent files, debug build: import ≤ 0.4 s, report ≤ 1.2 s, ≤ 20 MB; balanced fences in every report | 🔎 |
 
 ## Listing (`bbx list`)
 
