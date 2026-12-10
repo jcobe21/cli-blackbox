@@ -480,6 +480,28 @@ trap 'echo exit-ran >> ~/log' EXIT
     );
 }
 
+/// Tools like starship (without bash-preexec) and VS Code's shell
+/// integration take the first DEBUG trap after their prompt code as the
+/// start of the user's command. bbx's own prompt code comes after the
+/// user's, so it must not set that trap off.
+#[test]
+fn a_users_debug_trap_never_sees_bbx_prompt_code() {
+    let bashrc = r#"
+PROMPT_COMMAND='ready=1'
+trap '[[ ${ready-} == 1 ]] && { ready=0; echo "start: $BASH_COMMAND" >> ~/starts; }' DEBUG
+"#;
+    let mut s = Recorded::start(Shell::Bash, "e2e timed", bashrc);
+    run(&mut s, "echo one");
+    run(&mut s, "echo two");
+    s.type_line("exit");
+    assert_eq!(s.wait_for_exit(), 0);
+    let starts = fs::read_to_string(s.tmp.path().join("home/starts")).unwrap();
+    assert_eq!(
+        starts, "start: echo one\nstart: echo two\nstart: exit\n",
+        "{starts}"
+    );
+}
+
 #[test]
 fn works_with_an_array_prompt_command() {
     let bashrc = "PROMPT_COMMAND=('echo one >> ~/log' 'echo two >> ~/log')\n";

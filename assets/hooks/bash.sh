@@ -52,6 +52,18 @@ __bbx_trap_command() {
     fi
 }
 
+# Sets __bbx_debug to our DEBUG trap, with $1 (the trap that was there, if
+# any) chained first. That one doesn't run for bbx's own prompt code and
+# functions: tools that time commands with it (starship, VS Code's shell
+# integration) would take them for the user's next command.
+__bbx_debug_with() {
+    local nl=$'\n'
+    __bbx_debug=__bbx_preexec
+    if [[ -n $1 ]]; then
+        __bbx_debug="case \${FUNCNAME[0]-}\$BASH_COMMAND in __bbx_*) ;; *)$nl$1$nl;; esac$nl$__bbx_debug"
+    fi
+}
+
 __bbx_hist_re='^ *([0-9]+)[* ] (.*)$'
 __bbx_armed=0     # 1 from the end of PROMPT_COMMAND until a command line starts
 __bbx_running=0   # 1 while a command line we reported is running
@@ -235,10 +247,11 @@ fi
 # (ours must see the exit status first).
 __bbx_nl=$'\n'
 __bbx_trap_command "$(trap -p DEBUG)"
-trap "${__bbx_trap:+$__bbx_trap$__bbx_nl}__bbx_preexec" DEBUG
+__bbx_debug_with "$__bbx_trap"
+trap "$__bbx_debug" DEBUG
 __bbx_trap_command "$(trap -p EXIT)"
 trap "__bbx_on_exit \"\$BASH_COMMAND\"${__bbx_trap:+$__bbx_nl$__bbx_trap}" EXIT
-unset __bbx_trap __bbx_nl
+unset __bbx_trap __bbx_nl __bbx_debug
 
 # With --track-files, bbx answers on a private pipe (path set by the rcfile).
 # Opened read-write so opening never blocks. Bash before 4.1 can't pick a
