@@ -72,9 +72,10 @@ __bbx_preexec() {
     local cmd=${1:-$3} w prev=';'
     cmd=${${cmd##[[:space:]]##}%%[[:space:]]##}
     # Does the line run `exit` (or `logout`, `bye`) as a command? Only then
-    # does __bbx_zshexit report it finished.
+    # does __bbx_zshexit report it finished. Looked for in $3 too, where
+    # aliases are expanded (`alias q=exit`), as bash's hook sees them.
     __bbx_may_exit=0
-    for w in ${(z)cmd}; do
+    for w in ${(z)cmd} ';' ${(z)3}; do
         if [[ $w == (exit|logout|bye) &&
             $prev == (';'|'&&'|'||'|'|'|'|&'|'&'|'&!'|'&|'|'{'|'('|'!'|then|do|else|builtin|command) ]]; then
             __bbx_may_exit=1

@@ -60,7 +60,7 @@ removed with it.
   command's `$?`, so the order changes nothing for the user's hooks.
 - **`exit` inside a line** (`exit 3`, `false || exit 4`): no prompt follows, so a
   `zshexit` hook sends the end with the shell's status, but only if the line runs
-  `exit`, `logout` or `bye` as a command (checked on the parsed words), and only
+  `exit`, `logout` or `bye` as a command (checked on the parsed words of the line as typed and with aliases expanded, so `alias q=exit` counts), and only
   in the shell itself: zsh also runs `zshexit` when a subshell exits
   (`(exit 3); …`, `exit 5 | cat`, a background `( … ) &`), and the line goes
   on, so a hook with `ZSH_SUBSHELL` above 0 sends nothing. A hangup

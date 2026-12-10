@@ -1686,6 +1686,22 @@ fn zsh_exit_in_a_subshell_does_not_end_the_line() {
     });
 }
 
+/// An alias for `exit` ends its line with the shell's status, as `exit`
+/// itself does (and as bash's hook, which sees aliases expanded, does).
+#[test]
+fn zsh_records_an_alias_for_exit_as_finished() {
+    with_zsh(|| {
+        let mut s = Recorded::start(Shell::Zsh, "e2e zsh exit alias", "alias q='exit'\n");
+        run(&mut s, "false");
+        s.type_line("q");
+        assert_eq!(s.wait_for_exit(), 1);
+        assert_eq!(
+            commands(&s.events()),
+            [("false".into(), 1.into()), ("q".into(), 1.into())]
+        );
+    });
+}
+
 /// Aliases are recorded as typed (preexec's `$1`), not expanded, as in bash.
 #[test]
 fn zsh_records_aliases_as_typed() {
