@@ -7,8 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-10
+
 ### Added
 
+- Install notes for Windows: `bbx` runs inside WSL 2 (native PowerShell
+  recording is planned for v0.3).
 - zsh support: `bbx start` records zsh when it is your `$SHELL`, with the same
   events as bash (command line, folder, times, exit code, exact output, file
   tracking, notes). It loads your own `.zshenv` and `.zshrc` from your `ZDOTDIR`
@@ -68,6 +72,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `( ... )` lines are recorded; they were lost.
 - The macOS release archives list the licenses of the crates only macOS
   builds use.
+
+### Security
+
+- serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659)
+  and serde 1.0.230 (the previous serde release was yanked).
 
 ## [0.1.0] - 2026-12-03
 
@@ -182,5 +191,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bbx rm` refuses a session recorded in another terminal (its `events.jsonl`
   is locked) instead of only warning; with `--yes` it deleted the recording.
 
-[Unreleased]: https://github.com/jcobe21/cli-blackbox/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/jcobe21/cli-blackbox/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jcobe21/cli-blackbox/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jcobe21/cli-blackbox/releases/tag/v0.1.0

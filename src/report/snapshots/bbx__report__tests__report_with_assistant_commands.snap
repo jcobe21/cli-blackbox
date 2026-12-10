@@ -1,5 +1,6 @@
 ---
 source: src/report/mod.rs
+assertion_line: 1302
 expression: report
 ---
 # CI fails
@@ -155,4 +156,4 @@ git diff
 
 ---
 
-*Written by bbx 0.1.0 from the recorded session, without an LLM. Full output: `output.raw` in the session folder.*
+*Written by bbx 0.2.0 from the recorded session, without an LLM. Full output: `output.raw` in the session folder.*

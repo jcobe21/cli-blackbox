@@ -48,7 +48,7 @@ Pick the archive for your architecture from the
 [releases page](https://github.com/jcobe21/cli-blackbox/releases), then verify and install it:
 
 ```bash
-VERSION=0.1.0
+VERSION=0.2.0
 TARGET=x86_64-unknown-linux-musl          # or aarch64-unknown-linux-musl,
                                           # aarch64-apple-darwin, x86_64-apple-darwin
 BASE=https://github.com/jcobe21/cli-blackbox/releases/download/v$VERSION

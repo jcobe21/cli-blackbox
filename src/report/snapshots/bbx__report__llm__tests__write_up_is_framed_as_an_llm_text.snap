@@ -1,5 +1,6 @@
 ---
 source: src/report/llm.rs
+assertion_line: 1612
 expression: "write_up(&p, &answer)"
 ---
 # Checkout API test fails (LLM write-up)
@@ -12,4 +13,4 @@ It worked (#3).
 
 ---
 
-*Written by bbx 0.1.0 with ollama.*
+*Written by bbx 0.2.0 with ollama.*

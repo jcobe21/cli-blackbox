@@ -1,6 +1,6 @@
 ---
 source: src/report/template.rs
-assertion_line: 838
+assertion_line: 960
 expression: "render(&sample(), offset)"
 ---
 # Checkout API test fails
@@ -149,4 +149,4 @@ make sim | tee sim.log
 
 ---
 
-*Written by bbx 0.1.0 from the recorded session, without an LLM. Full output: `output.raw` in the session folder.*
+*Written by bbx 0.2.0 from the recorded session, without an LLM. Full output: `output.raw` in the session folder.*

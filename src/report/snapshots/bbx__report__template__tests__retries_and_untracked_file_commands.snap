@@ -1,6 +1,6 @@
 ---
 source: src/report/template.rs
-assertion_line: 887
+assertion_line: 1010
 expression: "render(&session, UtcOffset::UTC)"
 ---
 # Checkout API test fails
@@ -135,4 +135,4 @@ None that the recorder could detect.
 
 ---
 
-*Written by bbx 0.1.0 from the recorded session, without an LLM. Full output: `output.raw` in the session folder.*
+*Written by bbx 0.2.0 from the recorded session, without an LLM. Full output: `output.raw` in the session folder.*
