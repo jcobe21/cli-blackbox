@@ -454,10 +454,12 @@ fn keeps_the_users_prompt_command_and_traps() {
     // as tools like direnv or starship install them.
     let bashrc = r#"
 PROMPT_COMMAND='echo "prompt-ran status=$?" >> ~/log;'
-trap 'echo debug-ran >> ~/debug' DEBUG
+trap 'echo "debug-ran $BASH_COMMAND" >> ~/debug' DEBUG
 trap 'echo exit-ran >> ~/log' EXIT
 "#;
     let mut s = Recorded::start(Shell::Bash, "e2e user hooks", bashrc);
+    s.type_line("echo typed-in-the-session");
+    s.wait_for_command("echo typed-in-the-session");
     s.type_line("false");
     s.wait_for_command("false");
     s.type_line("exit");
@@ -469,9 +471,13 @@ trap 'echo exit-ran >> ~/log' EXIT
     // The user's prompt code still sees the real exit status.
     assert!(log.contains("prompt-ran status=1\n"), "{log}");
     assert!(log.ends_with("exit-ran\n"));
-    assert!(fs::read_to_string(home.join("debug"))
-        .unwrap()
-        .contains("debug-ran"));
+    // The user's DEBUG trap still runs for what is typed in the session,
+    // not only while ~/.bashrc loads (it used to be dropped there).
+    let debug = fs::read_to_string(home.join("debug")).unwrap();
+    assert!(
+        debug.contains("debug-ran echo typed-in-the-session\n"),
+        "{debug}"
+    );
 }
 
 #[test]

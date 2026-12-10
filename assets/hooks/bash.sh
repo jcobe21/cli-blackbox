@@ -40,14 +40,14 @@ __bbx_marker() {
     printf '\033]6973;%s;%s\007' "$__bbx_nonce" "$*" 2>/dev/null >/dev/tty
 }
 
-# Sets __bbx_trap to the command currently installed for trap $1 (or empty),
-# so we can chain it instead of replacing it.
-__bbx_get_trap() {
-    local def
-    def=$(trap -p "$1")
+# Sets __bbx_trap to the command in $1, the output of `trap -p NAME` (or
+# empty), so we can chain an existing trap instead of replacing it. The
+# caller runs `trap -p` itself: inside a function bash hides the DEBUG trap
+# (only functions with the trace attribute see it).
+__bbx_trap_command() {
     __bbx_trap=
-    if [[ -n $def ]]; then
-        eval "set -- ${def#trap -- }"
+    if [[ -n $1 ]]; then
+        eval "set -- ${1#trap -- }"
         __bbx_trap=$1
     fi
 }
@@ -234,9 +234,9 @@ fi
 # Existing traps run first for DEBUG (they may rely on $_) and last for EXIT
 # (ours must see the exit status first).
 __bbx_nl=$'\n'
-__bbx_get_trap DEBUG
+__bbx_trap_command "$(trap -p DEBUG)"
 trap "${__bbx_trap:+$__bbx_trap$__bbx_nl}__bbx_preexec" DEBUG
-__bbx_get_trap EXIT
+__bbx_trap_command "$(trap -p EXIT)"
 trap "__bbx_on_exit \"\$BASH_COMMAND\"${__bbx_trap:+$__bbx_nl$__bbx_trap}" EXIT
 unset __bbx_trap __bbx_nl
 
