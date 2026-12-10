@@ -71,6 +71,7 @@ __bbx_ack_owed=0  # answers bbx sent after we stopped waiting (used before bash 
 __bbx_next_hist=  # history number the next command line gets if it is saved
 __bbx_read=0      # set to 1 by PS0 once bash has read a line at the prompt
 __bbx_ps0_on=0    # 1 while PS0 carries our part, so __bbx_read can be trusted
+__bbx_trapped=0   # 1 once our DEBUG trap ran for __bbx_reattach at this prompt
 
 # Our part of PS0. bash expands PS0 after it has read a command line and
 # before running it, never on Ctrl-D (end of input). Expanding the
@@ -90,6 +91,8 @@ __bbx_version=$((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))
 # DEBUG trap: runs before every simple command, but only the first one after
 # the prompt is a new command line.
 __bbx_preexec() {
+    # Tells __bbx_reattach that this trap is still installed.
+    [[ $BASH_COMMAND == __bbx_reattach ]] && __bbx_trapped=1
     [[ $__bbx_armed == 1 ]] || return 0
     # Tab completion and `bind -x` widgets run code at the prompt too.
     [[ -n ${COMP_LINE-} || -n ${READLINE_POINT-} ]] && return 0
@@ -127,6 +130,13 @@ __bbx_preexec() {
         # Its output came before this marker, so it isn't attributed to it.
         [[ $saved == 1 ]] || return 0
     elif [[ $saved == 0 ]]; then
+        # Another tool's prompt code, before or after ours (bash-preexec
+        # puts its own first and last at every prompt): no line was read
+        # yet, so stay armed for it.
+        if __bbx_in_prompt_command "$BASH_COMMAND"; then
+            __bbx_armed=1
+            return 0
+        fi
         # Not saved to history (e.g. HISTCONTROL=ignorespace or ignoredups).
         cmd=$BASH_COMMAND
     fi
@@ -220,6 +230,43 @@ __bbx_next_hist_from_list() {
     fi
 }
 
+# True if $1 is one of the commands in PROMPT_COMMAND (its lines, their
+# `;`-separated parts, or its elements): the DEBUG trap runs for the prompt.
+__bbx_in_prompt_command() {
+    local IFS=$'\n' nl=$'\n' pc line
+    pc="${PROMPT_COMMAND[*]}$nl"
+    pc=${pc//;/$nl}
+    while [[ $pc == *"$nl"* ]]; do
+        line=${pc%%"$nl"*}
+        pc=${pc#*"$nl"}
+        line=${line#"${line%%[![:space:]]*}"}
+        line=${line%"${line##*[![:space:]]}"}
+        [[ -n $line && $line == "$1" ]] && return 0
+    done
+    return 1
+}
+
+# Next to last in PROMPT_COMMAND: puts __bbx_preexec back at the end of the
+# DEBUG trap if another tool replaced it. bash-preexec (before bash 5.3)
+# installs its own trap at the first prompt and then calls ours only for
+# some lines: the first one of the session and lines without a simple
+# command (a function definition, `( ... )`) were lost. It has the trace
+# attribute so that `trap` here reads and sets the shell's DEBUG trap; the
+# check costs no subprocess while our trap is in place.
+__bbx_reattach() {
+    local status=$? __bbx_trap __bbx_debug
+    if [[ $__bbx_trapped != 1 ]]; then
+        __bbx_trap_command "$(trap -p DEBUG)"
+        if [[ $__bbx_trap != *__bbx_preexec ]]; then
+            __bbx_debug_with "$__bbx_trap"
+            trap "$__bbx_debug" DEBUG
+        fi
+    fi
+    __bbx_trapped=0
+    return "$status"
+}
+declare -ft __bbx_reattach
+
 # Last in PROMPT_COMMAND: from here on, the next DEBUG trap is the user's.
 # Armed last, so that with `set -T` our own lines here aren't taken for it.
 __bbx_arm() {
@@ -238,9 +285,9 @@ __bbx_arm() {
 # Before bash 5.1 only the first element of an array PROMPT_COMMAND runs,
 # and that is what $PROMPT_COMMAND names, so the string form covers it.
 if ((__bbx_version >= 501)) && [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
-    PROMPT_COMMAND=(__bbx_precmd "${PROMPT_COMMAND[@]}" __bbx_arm)
+    PROMPT_COMMAND=(__bbx_precmd "${PROMPT_COMMAND[@]}" __bbx_reattach __bbx_arm)
 else
-    PROMPT_COMMAND=__bbx_precmd$'\n'${PROMPT_COMMAND-}$'\n'__bbx_arm
+    PROMPT_COMMAND=__bbx_precmd$'\n'${PROMPT_COMMAND-}$'\n'__bbx_reattach$'\n'__bbx_arm
 fi
 
 # Existing traps run first for DEBUG (they may rely on $_) and last for EXIT

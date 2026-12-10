@@ -502,6 +502,68 @@ trap '[[ ${ready-} == 1 ]] && { ready=0; echo "start: $BASH_COMMAND" >> ~/starts
     );
 }
 
+/// Like bash-preexec before bash 5.3: a framework that installs its own
+/// DEBUG trap at the first prompt (replacing bbx's) and puts its prompt
+/// code before and after everything else in PROMPT_COMMAND. bbx puts its
+/// trap back, so nothing is lost: not the first line, not lines without a
+/// simple command, and empty lines or Ctrl-C at the prompt aren't commands.
+#[test]
+fn a_framework_that_replaces_the_debug_trap_later_is_followed() {
+    let bashrc = r#"
+__fw_precmd() { local s=$?; echo "post: $s" >> ~/fw; return $s; }
+__fw_ready() { __fw_r=1; }
+__fw_preexec() {
+    [[ ${__fw_r-} == 1 ]] || return 0
+    __fw_r=0
+    case $BASH_COMMAND in __fw_* | __bbx_*) return 0 ;; esac
+    echo "pre: $BASH_COMMAND" >> ~/fw
+}
+__fw_install() {
+    trap '__fw_preexec' DEBUG
+    PROMPT_COMMAND=__fw_precmd$'\n'${PROMPT_COMMAND//__fw_install/}$'\n'__fw_ready
+}
+declare -ft __fw_install
+PROMPT_COMMAND=${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__fw_install
+"#;
+    let mut s = Recorded::start(Shell::Bash, "e2e framework", bashrc);
+    run(&mut s, "false");
+    run(&mut s, "f() { return 3; }");
+    run(&mut s, "f");
+    run(&mut s, "(exit 5)");
+    s.type_line("");
+    s.wait_for_prompts(6);
+    s.type_keys("\x03");
+    s.wait_for_prompts(7);
+    run(&mut s, "true");
+    s.type_line("exit");
+    assert_eq!(s.wait_for_exit(), 0);
+
+    let events = s.events();
+    let expected = [
+        ("false", 1),
+        ("f() { return 3; }", 0),
+        ("f", 3),
+        ("(exit 5)", 5),
+        ("true", 0),
+        ("exit", 0),
+    ];
+    assert_eq!(
+        commands(&events),
+        expected
+            .iter()
+            .map(|&(c, x)| (c.to_string(), x.into()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        command_starts(&events),
+        expected.iter().map(|&(c, _)| c).collect::<Vec<_>>()
+    );
+    // The framework's own hooks keep working.
+    let fw = fs::read_to_string(s.tmp.path().join("home/fw")).unwrap();
+    assert!(fw.contains("pre: true\npost: 0\n"), "{fw}");
+    assert!(fw.contains("post: 5\n"), "{fw}");
+}
+
 #[test]
 fn works_with_an_array_prompt_command() {
     let bashrc = "PROMPT_COMMAND=('echo one >> ~/log' 'echo two >> ~/log')\n";
