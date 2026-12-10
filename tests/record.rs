@@ -1569,8 +1569,10 @@ PROMPT='%(1V.[%1v].)$ '
         let mut s = Recorded::start(Shell::Zsh, "e2e zsh instant prompt", zshrc);
         let visible = run(&mut s, "echo visible");
         assert!(s.output_of(&visible).contains("visible"));
-        s.type_line("ls /does-not-exist");
-        assert_eq!(s.wait_for_command("ls /does-not-exist")["exit_code"], 2);
+        // grep, not ls: a missing file is status 1 for BSD ls (macOS) and 2
+        // for GNU ls; a grep error is 2 for both.
+        s.type_line("grep x /does-not-exist");
+        assert_eq!(s.wait_for_command("grep x /does-not-exist")["exit_code"], 2);
         s.type_line("exit");
         assert_eq!(s.wait_for_exit(), 2);
 
@@ -1585,7 +1587,7 @@ PROMPT='%(1V.[%1v].)$ '
             commands(&s.events()),
             [
                 ("echo visible".into(), 0.into()),
-                ("ls /does-not-exist".into(), 2.into()),
+                ("grep x /does-not-exist".into(), 2.into()),
                 ("exit".into(), 2.into()),
             ]
         );
