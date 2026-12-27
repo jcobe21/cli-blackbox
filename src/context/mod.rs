@@ -140,7 +140,7 @@ pub fn run(options: &Options) -> Result<()> {
         share::Status::NotShared => bail!(
             "session {id} is not shared with AI agents.\n\
              To share it, run this yourself in your terminal: bbx share {id}\n\
-             (sessions are private until shared; see `bbx share --help`)"
+             (sessions are private until shared; `bbx list` shows which ones are)"
         ),
     }
     let mut session = report::load_with(&picked.session, true)?;

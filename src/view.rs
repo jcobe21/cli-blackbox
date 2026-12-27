@@ -22,6 +22,8 @@ struct Row {
     started: String,
     duration: String,
     commands: String,
+    /// When its share with AI agents ends (local time), if it is shared.
+    shared: String,
     title: String,
 }
 
@@ -35,14 +37,18 @@ pub fn list(out: &mut impl Write, sessions: &[SessionDir], local: UtcOffset) -> 
         )?;
         return Ok(());
     }
-    let rows: Vec<Row> = sessions.iter().map(|s| row(s, local)).collect();
+    let now = store::Timestamp::now();
+    let rows: Vec<Row> = sessions.iter().map(|s| row(s, local, now)).collect();
     let header = Row {
         id: "ID".into(),
         started: "STARTED".into(),
         duration: "DURATION".into(),
         commands: "CMDS".into(),
+        shared: "SHARED UNTIL".into(),
         title: "TITLE".into(),
     };
+    // Only people who share see the column.
+    let any_shared = rows.iter().any(|r| !r.shared.is_empty());
     let width = |f: fn(&Row) -> &str| {
         rows.iter()
             .chain([&header])
@@ -50,23 +56,29 @@ pub fn list(out: &mut impl Write, sessions: &[SessionDir], local: UtcOffset) -> 
             .max()
             .unwrap_or(0)
     };
-    let (w_id, w_started, w_duration, w_commands) = (
+    let (w_id, w_started, w_duration, w_commands, w_shared) = (
         width(|r| &r.id),
         width(|r| &r.started),
         width(|r| &r.duration),
         width(|r| &r.commands),
+        width(|r| &r.shared),
     );
     for r in [&header].into_iter().chain(&rows) {
+        let shared = if any_shared {
+            format!("{:w_shared$}  ", r.shared)
+        } else {
+            String::new()
+        };
         writeln!(
             out,
-            "{:w_id$}  {:w_started$}  {:>w_duration$}  {:>w_commands$}  {}",
+            "{:w_id$}  {:w_started$}  {:>w_duration$}  {:>w_commands$}  {shared}{}",
             r.id, r.started, r.duration, r.commands, r.title
         )?;
     }
     Ok(())
 }
 
-fn row(session: &SessionDir, local: UtcOffset) -> Row {
+fn row(session: &SessionDir, local: UtcOffset, now: store::Timestamp) -> Row {
     const STARTED_FORMAT: &[BorrowedFormatItem<'static>] =
         format_description!("[year]-[month]-[day] [hour]:[minute]");
 
@@ -89,11 +101,18 @@ fn row(session: &SessionDir, local: UtcOffset) -> Row {
         ),
         None => ("?".into(), "?".into(), "(meta.json unreadable)".into()),
     };
+    let shared = match crate::context::share::status(&session.path, now) {
+        crate::context::share::Status::Shared(share) => {
+            crate::context::share::local_time(share.expires_at, local)
+        }
+        _ => String::new(),
+    };
     Row {
         id: session.id.clone(),
         started,
         duration,
         commands,
+        shared,
         title,
     }
 }
@@ -265,6 +284,49 @@ mod tests {
             "{out:?}"
         );
         assert_eq!(out.lines().count(), 2, "{out:?}");
+    }
+
+    /// The SHARED UNTIL column shows only once a session is shared, so the
+    /// list looks as it always did to people who never share.
+    #[test]
+    fn list_shows_until_when_a_session_is_shared() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = time::macros::datetime!(2026-10-19 09:05:07 UTC);
+        let sessions: Vec<SessionDir> = ["one", "two"]
+            .iter()
+            .map(|title| {
+                let s = store::create_session_dir(dir.path(), title, start).unwrap();
+                Meta {
+                    schema_version: store::SCHEMA_VERSION,
+                    title: (*title).into(),
+                    host: "h".into(),
+                    user: "user".into(),
+                    shell: "/bin/bash".into(),
+                    cwd: "/home/user".into(),
+                    started_at: store::Timestamp::from_datetime(start),
+                    ended_at: None,
+                    track_files: false,
+                }
+                .write(&s.path)
+                .unwrap();
+                s
+            })
+            .collect();
+        let print = || {
+            let mut out = Vec::new();
+            list(&mut out, &sessions, UtcOffset::UTC).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert!(!print().contains("SHARED"), "{}", print());
+
+        let now = store::Timestamp::now();
+        let share = crate::context::share::share(&sessions[1], 7, now).unwrap();
+        let out = print();
+        let until = crate::context::share::local_time(share.expires_at, UtcOffset::UTC);
+        let lines: Vec<&str> = out.lines().collect();
+        assert!(lines[0].contains("SHARED UNTIL"), "{out}");
+        assert!(lines[2].contains(&format!("{until}  two")), "{out}");
+        assert!(!lines[1].contains(&until), "{out}");
     }
 
     #[test]

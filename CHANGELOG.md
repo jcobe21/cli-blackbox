@@ -19,7 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bbx share [<id>] [--days N]`, `bbx unshare [<id>]` and `bbx start --share`:
   `bbx context` reads only sessions you shared, for 7 days by default. Only you
   can share: it refuses without a terminal or in an AI agent's shell. The share
-  is a new file in the session folder, `shared.json`.
+  is a new file in the session folder, `shared.json`. `bbx list` shows a
+  SHARED UNTIL column once a session is shared, and `bbx list --json` a
+  `shared_until` field.
 - Notes and attachments say who added them. When `bbx note` or `bbx attach`
   is run by an AI agent (detected from `AI_AGENT`, `CLAUDECODE`, `GEMINI_CLI`
   or `CODEX_SANDBOX`), the event gets an optional `by` field (`claude-code`),

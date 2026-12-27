@@ -313,6 +313,7 @@ pub fn show_command(out: &mut impl Write, session: &Session, number: usize) -> R
 /// `bbx list --json`: one JSON array with stable field names, for scripts.
 /// Fields that can't be read from a damaged session are `null`.
 pub fn list_json(out: &mut impl Write, sessions: &[SessionDir]) -> Result<()> {
+    let now = Timestamp::now();
     let items: Vec<serde_json::Value> = sessions
         .iter()
         .map(|s| {
@@ -338,6 +339,11 @@ pub fn list_json(out: &mut impl Write, sessions: &[SessionDir]) -> Result<()> {
                         .map(|e| (e.datetime() - m.started_at.datetime()).whole_seconds())
                 }),
                 "commands": commands,
+                // When its share with AI agents ends (`bbx share`), or null.
+                "shared_until": match crate::context::share::status(&s.path, now) {
+                    crate::context::share::Status::Shared(share) => ts(Some(share.expires_at)),
+                    _ => serde_json::Value::Null,
+                },
             })
         })
         .collect();
