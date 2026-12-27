@@ -42,7 +42,12 @@ Two rules that keep the end-to-end tests reliable:
 
 ## Count
 
-**2026-12-10, after the pre-release QA pass (zsh, bash and macOS, `bbx import`): 348 tests**
+**2026-12-27, after the security fixes and `bbx context` / `bbx share` (ADR 011): 373 tests**
+(296 unit, 39 CLI, 38 end-to-end), none ignored. Run the end-to-end tests with a
+real `TERM` (not `dumb`): zsh hides `RPROMPT` on a dumb terminal, and
+`zsh_keeps_the_users_hooks_and_prompt` checks it.
+
+2026-12-10, after the pre-release QA pass (zsh, bash and macOS, `bbx import`): 348 tests
 (273 unit, 39 CLI, 36 end-to-end, 19 of which run once per shell), none ignored.
 On 2026-12-04 (zsh, macOS and `bbx import` merged): 340 (269 unit, 39 CLI, 32 end-to-end).
 Before them: 300 (237 unit, 36 CLI, 27 end-to-end). The inventory below is the one
@@ -302,6 +307,27 @@ command, description and output (redacted in `report.md` and in
 `--llm ollama --dry-run`), backticks and fences in output, a 140 KiB output, control
 bytes and U+FFFD, interrupted, background and timed-out calls, a missing
 result, a truncated last line, an empty and a corrupt file.
+
+## Added 2026-12-27 (security fixes, `bbx context`, `bbx share`, ADR 011)
+
+| Test | Kind | Checks |
+|---|---|---|
+| `store::tests::session_folders_and_raw_files_are_private`, `an_existing_data_folder_keeps_its_mode` | unit | new session folders `0700`, `events.jsonl` and `meta.json` `0600`; a data folder that exists keeps its mode |
+| `report::llm::tests::closing_tags_are_escaped_in_any_letter_case` | unit | `</SESSION>`, `</Session >` can't close the prompt's block |
+| `recorder::hooks::tests::the_nonce_is_not_in_any_path_or_argument` | unit | the marker nonce is in no startup file name, argument or `ZDOTDIR` |
+| `agent::tests::*` (3) | unit | agents detected from `AI_AGENT`, `CLAUDECODE`, `GEMINI_CLI`, `CODEX_SANDBOX`; labels tidied and capped |
+| `report::template::tests::notes_and_files_from_an_agent_are_marked_ai`, `report::llm::tests::notes_and_files_from_an_agent_say_so` | unit | an agent's note and attachment are marked AI in the report, `show` and the prompt |
+| `tests/record.rs`: `notes_and_attachments_are_logged_in_order_with_the_commands`, `notes_can_be_added_after_the_session_ends` (extended) | end to end | `CLAUDECODE=1 bbx note` live and `AI_AGENT=… bbx attach --session` store `by`; the harness removes agent variables |
+| `report::clean::tests::invisible_characters_are_stripped` | unit | zero-width, bidi and tag characters removed |
+| `context::share::tests::*` (3) | unit | a share lasts its days, is `0600`, can be removed; an unreadable one is no share; only a person at a terminal may share |
+| `context::tests::*` (9) | unit | framing and preamble, redaction, no diffs, closing tags escaped, invisible characters can't split a secret, the budget keeps failures, `--failures`/`--last`, `--cmd` with head and tail, picking the live session |
+| `cli::tests::context_options_parse_and_clash_where_they_should`, `help_texts` (3 new snapshots) | unit | options and their limits; help of `context`, `share`, `unshare`, `start --share` |
+| `tests/record.rs`: `agents_read_shared_sessions_with_context`, `start_share_shares_from_the_first_command` | end to end | refused until shared; `share` refused without a terminal and in an agent's shell; another terminal reads the live session, redacted; `--cmd`; `last --failures` after the end; `unshare` |
+
+By hand on 2026-12-27: a session recorded through a Python pseudo-terminal with
+`bbx start --share`, a GitHub token, a failure and a note from
+`CLAUDECODE=1 bbx note`: `bbx context` printed it framed and redacted, the
+agent's note marked; the session folder was `0700` and its files `0600`.
 
 ## Exploratory checks (2026-10-19)
 

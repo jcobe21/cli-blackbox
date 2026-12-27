@@ -18,6 +18,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod agent;
 mod annotate;
 mod cli;
+mod context;
 mod files;
 mod import;
 mod ipc;
@@ -80,8 +81,13 @@ fn warn_skipped_lines(lines: &[usize]) {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Command::Start { title, track_files } => {
-            let code = recorder::start(&title, track_files)?;
+        Command::Start {
+            title,
+            track_files,
+            share,
+        } => {
+            let days = share.then_some(context::share::DEFAULT_DAYS);
+            let code = recorder::start(&title, track_files, days)?;
             std::process::exit(code);
         }
         Command::List { json } => {
@@ -144,6 +150,55 @@ fn main() -> Result<()> {
                 session,
                 all,
             })
+        }
+        Command::Context {
+            id,
+            failures,
+            last,
+            cmd,
+            max_chars,
+            redact_pii,
+        } => ignore_closed_pipe(context::run(&context::Options {
+            target: id,
+            failures,
+            last: last.map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+            cmd,
+            max_chars: usize::try_from(max_chars).unwrap_or(usize::MAX),
+            scope: if redact_pii {
+                redact::Scope::SecretsAndPii
+            } else {
+                redact::Scope::Secrets
+            },
+        })),
+        Command::Share { id, days } => {
+            context::share::require_person("`bbx share`")?;
+            let inside = std::env::var(recorder::SESSION_ENV).ok();
+            let sessions = store::sessions_dir(&store::data_dir()?);
+            let picked = context::pick(&sessions, id.as_deref(), inside.as_deref())?;
+            let share = context::share::share(&picked.session, days, store::Timestamp::now())?;
+            let local = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+            say!(
+                "bbx: session {} shared with AI agents until {}; `bbx context` can read it, \
+                 `bbx unshare {}` stops it.",
+                picked.session.id,
+                context::share::local_time(share.expires_at, local),
+                picked.session.id
+            );
+            Ok(())
+        }
+        Command::Unshare { id } => {
+            let inside = std::env::var(recorder::SESSION_ENV).ok();
+            let sessions = store::sessions_dir(&store::data_dir()?);
+            let picked = context::pick(&sessions, id.as_deref(), inside.as_deref())?;
+            if context::share::unshare(&picked.session)? {
+                say!(
+                    "bbx: session {} is no longer shared with AI agents.",
+                    picked.session.id
+                );
+            } else {
+                say!("bbx: session {} was not shared.", picked.session.id);
+            }
+            Ok(())
         }
         Command::Rm { ids, yes } => {
             remove::remove(&store::sessions_dir(&store::data_dir()?), &ids, yes)?;

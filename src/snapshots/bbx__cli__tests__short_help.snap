@@ -15,6 +15,9 @@ Commands:
   rm           Delete recorded sessions
   completions  Print a shell completion script
   report       Write a readable Markdown report of a session
+  context      Print a short, redacted account of a session for an AI agent
+  share        Let AI agents read a session with `bbx context`
+  unshare      Stop letting AI agents read a session
   import       Add the commands an AI assistant ran to a recorded session
   help         Print this message or the help of the given subcommand(s)
 

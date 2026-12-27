@@ -1,0 +1,19 @@
+---
+source: src/cli.rs
+expression: "help(&[\"bbx\", \"unshare\", \"--help\"])"
+---
+Stop letting AI agents read a session with `bbx context`.
+
+Removes the session's shared.json. Without an id: the session being
+recorded right now, or else the most recent one. A share also ends by
+itself after its days run out.
+
+Usage: bbx unshare [ID]
+
+Arguments:
+  [ID]
+          Session id as printed by `bbx list`, an unambiguous start of one, `last` for the most recent, or `live` for the one being recorded. Default: the live session, else the most recent.
+
+Options:
+  -h, --help
+          Print help (see a summary with '-h')

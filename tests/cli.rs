@@ -36,6 +36,9 @@ fn help_lists_all_subcommands() {
         "rm",
         "completions",
         "report",
+        "context",
+        "share",
+        "unshare",
         "import",
     ] {
         bbx()

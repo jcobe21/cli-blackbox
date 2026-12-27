@@ -1,0 +1,41 @@
+---
+source: src/cli.rs
+expression: "help(&[\"bbx\", \"share\", \"--help\"])"
+---
+Let AI agents read a session with `bbx context`.
+
+Sessions are private until you share them, one at a time, for a number of
+days (7 by default). This keeps an agent, or an instruction hidden in some
+recorded output, from going through all your past sessions. `bbx unshare`
+stops sharing.
+
+Without an id it shares the session being recorded right now (inside a
+recorded shell, that one), or else the most recent one.
+
+Only you can share: bbx refuses when it isn't run in a terminal, or when it
+looks like an AI agent's shell. This is a safeguard, not a lock: an agent
+that can run commands as you can read the session files directly. To stop
+that, deny it the sessions folder in the agent's own settings.
+
+Writes shared.json in the session folder.
+
+Usage: bbx share [OPTIONS] [ID]
+
+Arguments:
+  [ID]
+          Session id as printed by `bbx list`, an unambiguous start of one, `last` for the most recent, or `live` for the one being recorded. Default: the live session, else the most recent.
+
+Options:
+      --days <N>
+          How many days the share lasts
+          
+          [default: 7]
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+Examples:
+  bbx share                         the live session, or the last one
+  bbx share 20261022-14 --days 1
+  bbx start --share "board bring-up"
+  bbx unshare last

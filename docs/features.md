@@ -187,6 +187,24 @@ Added 2026-12-04, not released yet. Design and reasons:
 | Real transcripts (6 files on the dev machine, up to 453 commands): no unreadable lines, under 1 s, re-import adds nothing | 🔎 |
 | Pre-release pass 2026-12-10: real transcripts up to 26 MB and 466 calls with 8 subagent files, debug build: import ≤ 0.4 s, report ≤ 1.2 s, ≤ 20 MB; balanced fences in every report | 🔎 |
 
+## AI agents (`bbx context`, `bbx share`)
+
+Added 2026-12-27, not released yet. Design and reasons:
+[ADR 011](decisions/011-context-for-agents.md); guide: [agents.md](agents.md).
+
+| Feature | Status |
+|---|---|
+| `bbx context [<id\|last\|live>]`: short account of a session on stdout (header, notes with their author, commands numbered like `show`), which session and what was redacted on stderr | ✅ |
+| Without an id: the session being recorded (`BBX_SESSION_ID` inside it; elsewhere the live one whose log changed last, found by the recorder's lock), else the last one | ✅ |
+| Trimmed to `--max-chars` (12 000, at least 2 000) by ADR 007's failures-first budget, shared with the `--llm` prompt; what was left out is said | ✅ |
+| `--failures`, `--last N`, `--cmd N` (one command in full, at most 64 KiB, head and tail) | ✅ |
+| Always redacted (`--redact-pii` optional, no `--no-redact`); invisible Unicode removed before redaction (also in the `--llm` prompt); control characters written out | ✅ |
+| Framed as data: random `<bbx-data-…>` tags, a preamble outside them, closing tags in the text escaped in any letter case | ✅ |
+| Diffs never included; attachments by name only; AI assistant commands marked | ✅ |
+| Only shared sessions; a refusal prints nothing of the session and says what to run | ✅ (end to end) |
+| `bbx share [<id>] [--days N]` (7, 1–365), `bbx start --share`: `shared.json` (`0600`); refused without a terminal or in an agent's shell | ✅ (end to end) |
+| `bbx unshare [<id>]`; an expired or unreadable share counts as not shared | ✅ |
+
 ## Listing (`bbx list`)
 
 | Feature | Status |

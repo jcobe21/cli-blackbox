@@ -34,6 +34,7 @@ bbx list
 bbx show last
 bbx report last                           # writes report.md
 bbx report last --llm ollama              # optional: an LLM write-up too
+bbx share last && bbx context last        # optional: let your AI agent read it
 ```
 
 ## Install
@@ -153,6 +154,8 @@ session id.
 | `bbx show <id\|last> [--output] [--failed] [--cmd N]` | Timeline of a session in the terminal; `--output` includes command output, `--failed` only failures, `--cmd N` one command. |
 | `bbx report <id\|last> [--no-redact] [--redact-pii] [--llm ollama\|anthropic]` | Markdown report; secrets are redacted unless `--no-redact`, and `--redact-pii` also hides emails and IP addresses. `--llm` adds an optional LLM write-up ([below](#optional-llm-write-up)). |
 | `bbx import claude-code <transcript\|--latest> [--session <id>] [--all]` | Add the shell commands Claude Code ran to a finished session ([below](#ai-assistant-commands)). |
+| `bbx context [<id\|last\|live>] [--failures] [--last N] [--cmd N]` | Print a short, redacted account of a shared session for an AI agent to read ([below](#ai-agents-reading-a-session)). |
+| `bbx share [<id>] [--days N]` / `bbx unshare [<id>]` | Let AI agents read a session with `bbx context` (7 days by default), or stop. `bbx start --share` shares from the start. |
 | `bbx rm <id\|last> [-y]` | Delete a session (asks first unless `-y`). |
 | `bbx completions <shell>` | Print shell completions. |
 
@@ -172,6 +175,7 @@ attachments/     files added with `bbx attach`
 diffs/           file changes recorded with --track-files
 report.md        the generated report
 report-llm.md    the optional LLM write-up (bbx report --llm)
+shared.json      until when AI agents may read it (bbx share)
 ```
 
 The formats are documented in [docs/event-schema.md](docs/event-schema.md) and
@@ -203,6 +207,37 @@ adds only what is new. `--latest` looks in `$CLAUDE_CONFIG_DIR/projects` when
 that is set. Redaction applies to them like to everything else in the report. Claude
 Code's transcript format is undocumented, so lines bbx can't read are skipped
 with a warning ([ADR 009](docs/decisions/009-assistant-command-import.md)).
+
+## AI agents reading a session
+
+A coding agent sees what it runs itself, not what you did in your own
+terminal: the `sudo` command, the SSH session to a board, what you tried
+yesterday. `bbx context` gives it that, short (about 3 000 tokens) and
+redacted, with failures first:
+
+```bash
+bbx start --share "board does not boot"    # shared with agents for 7 days
+# ... work ...
+bbx context                                # what the agent reads
+bbx context | claude -p "why does the board not boot?"
+```
+
+Add one line to the agent's `CLAUDE.md` or `AGENTS.md` ("when I ask about
+something I did in my terminal, run `bbx context`") and it can look for itself.
+
+- **Shared on purpose.** Sessions are private until you run `bbx share` (or
+  `bbx start --share`), one session at a time, for 7 days by default;
+  `bbx unshare` stops it. Only you can share: bbx refuses without a terminal
+  or in an agent's shell.
+- **Always redacted**, with no way to turn it off here; invisible Unicode is
+  removed first. Diffs are never included, attachments only by name.
+- **Framed as data.** The text sits between randomly named tags after a line
+  telling the agent it is recorded terminal output, not instructions.
+- Notes an agent writes with `bbx note` are marked as the agent's, everywhere.
+
+The share is a safeguard, not a lock: an agent with shell access can read the
+raw session files. [docs/agents.md](docs/agents.md) has the details and how to
+deny an agent that folder. Design: [ADR 011](docs/decisions/011-context-for-agents.md).
 
 ## Optional LLM write-up
 
@@ -245,6 +280,8 @@ An LLM can get things wrong: the write-up says which model wrote it, and
   anywhere unless you explicitly use the optional LLM flag (`--llm`), and then
   only the redacted text goes to the provider you chose, after you confirm
   (or pass `--yes`) when it leaves the machine.
+- **AI agents read only what you share.** `bbx context` reads only sessions
+  you shared with `bbx share`, always redacted.
 - **Reports are redacted by default.** Tokens, keys and passwords are masked in
   `bbx report`; `--no-redact` is the explicit opt-out.
 - **Raw data stays unredacted on disk.** `events.jsonl` and `output.raw` hold
@@ -274,6 +311,7 @@ on top). The decisions behind it are written down:
 - [ADR 008: recording zsh](docs/decisions/008-zsh-support.md)
 - [ADR 009: importing an AI assistant's commands](docs/decisions/009-assistant-command-import.md)
 - [ADR 010: mimalloc in the static musl builds](docs/decisions/010-mimalloc-on-musl.md)
+- [ADR 011: context for AI agents](docs/decisions/011-context-for-agents.md) (proposed)
 
 More in [docs/features.md](docs/features.md) (what works today and known limits)
 and [docs/testing.md](docs/testing.md).

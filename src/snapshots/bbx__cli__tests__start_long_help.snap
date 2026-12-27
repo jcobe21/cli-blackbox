@@ -41,6 +41,11 @@ Options:
           checkout, package managers), and names bbx can't work out without running
           the shell ($VAR, *.txt, ~user).
 
+      --share
+          Share the session with AI agents for 7 days from the start, as if you ran
+          `bbx share` right away: `bbx context` can read it while you record. Only
+          you, in your terminal, can do this (see `bbx share --help`).
+
   -h, --help
           Print help (see a summary with '-h')
 

@@ -70,9 +70,10 @@ struct Annotation {
 }
 
 /// Records an interactive session titled `title`; with `track_files`, also
-/// the files its commands change (ADR 003). Returns the shell's exit code,
-/// which `bbx` then exits with.
-pub fn start(title: &str, track_files: bool) -> Result<i32> {
+/// the files its commands change (ADR 003); with `share_days`, shares it
+/// with AI agents for that many days (`bbx context`, ADR 011). Returns the
+/// shell's exit code, which `bbx` then exits with.
+pub fn start(title: &str, track_files: bool, share_days: Option<u32>) -> Result<i32> {
     if let Some(id) = std::env::var_os(SESSION_ENV) {
         bail!(
             "already recording session {}; nested recordings aren't supported",
@@ -81,6 +82,9 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
     }
     if !terminal::is_terminal() {
         bail!("`bbx start` needs an interactive terminal");
+    }
+    if share_days.is_some() {
+        crate::context::share::require_person("`bbx start --share`")?;
     }
     let (shell, kind) = user_shell()?;
     // Must be read before any thread exists: the local time zone can't be
@@ -105,6 +109,9 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
         track_files,
     };
     meta.write(&session.path)?;
+    if let Some(days) = share_days {
+        crate::context::share::share(&session, days, Timestamp::from_datetime(local_start))?;
+    }
     let mut log = EventLog::create(&session.path.join(store::EVENTS_FILE))?;
     let raw_path = session.path.join(store::OUTPUT_FILE);
     let raw = OpenOptions::new()
@@ -165,6 +172,17 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
         "bbx: recording \"{title}\" (session {}). Type `exit` to stop.",
         session.id
     );
+    if let Some(days) = share_days {
+        say!(
+            "bbx: shared with AI agents for {} (`bbx context`); `bbx unshare {}` stops it.",
+            if days == 1 {
+                "1 day".to_string()
+            } else {
+                format!("{days} days")
+            },
+            session.id
+        );
+    }
     if track_files {
         say!("bbx: also saving changes to files named in your commands (--track-files).");
     }

@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `bbx context [<id|last|live>]` prints a short, redacted account of a session
+  for an AI coding agent to read (or to pipe or paste into one): header, notes,
+  and commands with their output, trimmed failures-first to `--max-chars`
+  (12 000 by default). `--failures`, `--last N` and `--cmd N` narrow it down.
+  Without an id it reads the session being recorded, else the last one. It is
+  always redacted, never includes diffs, and frames the text as data between
+  randomly named tags (ADR 011, guide in `docs/agents.md`).
+- `bbx share [<id>] [--days N]`, `bbx unshare [<id>]` and `bbx start --share`:
+  `bbx context` reads only sessions you shared, for 7 days by default. Only you
+  can share: it refuses without a terminal or in an AI agent's shell. The share
+  is a new file in the session folder, `shared.json`.
 - Notes and attachments say who added them. When `bbx note` or `bbx attach`
   is run by an AI agent (detected from `AI_AGENT`, `CLAUDECODE`, `GEMINI_CLI`
   or `CODEX_SANDBOX`), the event gets an optional `by` field (`claude-code`),

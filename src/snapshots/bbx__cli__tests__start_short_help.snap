@@ -1,6 +1,5 @@
 ---
 source: src/cli.rs
-assertion_line: 190
 expression: "help(&[\"bbx\", \"start\", \"-h\"])"
 ---
 Start a recorded shell session
@@ -12,4 +11,5 @@ Arguments:
 
 Options:
       --track-files  Also save the changes made to files named in commands (off by default)
+      --share        Share the session with AI agents (`bbx context`) for 7 days
   -h, --help         Print help (see more with '--help')
