@@ -318,7 +318,7 @@ pub fn prepare(
 ) -> Result<Prepared> {
     let settings = Settings::resolve(options.backend, options.model.as_deref(), env)?;
     let sanitizer = Sanitizer::new(options.scope);
-    let sanitize = |text: &str| sanitizer.sanitize(text);
+    let sanitize = |text: &str| sanitizer.sanitize(&super::clean::strip_invisible(text));
     let built = build_prompt(session, local, options.max_prompt_chars, &sanitize);
     let title = sanitizer.sanitize(session.meta.title.trim());
     Ok(Prepared {

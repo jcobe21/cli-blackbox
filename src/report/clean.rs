@@ -25,6 +25,37 @@ pub fn clean(raw: &[u8]) -> CleanOutput {
     screen.finish()
 }
 
+/// Characters that show as nothing (or reorder what is around them) but a
+/// model still reads: zero-width characters, bidi controls, the BOM and the
+/// U+E0000 "tag" block. Recorded text could use them to hide instructions
+/// from the user or split a secret so the redaction rules miss it.
+pub fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}'                    // soft hyphen
+        | '\u{180E}'                  // Mongolian vowel separator
+        | '\u{200B}'..='\u{200F}'     // zero-width space/joiners, LRM, RLM
+        | '\u{202A}'..='\u{202E}'     // bidi embeddings and overrides
+        | '\u{2060}'..='\u{2064}'     // word joiner, invisible operators
+        | '\u{2066}'..='\u{2069}'     // bidi isolates
+        | '\u{FEFF}'                  // BOM / zero-width no-break space
+        | '\u{E0000}'..='\u{E007F}'   // tag characters
+    )
+}
+
+/// `text` without [`is_invisible`] characters, for text that goes to a
+/// model (`--llm`, `bbx context`; ADR 011). Applied before redaction.
+/// Emoji joined with U+200D come out as their separate parts.
+pub fn strip_invisible(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.chars().any(is_invisible) {
+        text.chars()
+            .filter(|c| !is_invisible(*c))
+            .collect::<String>()
+            .into()
+    } else {
+        text.into()
+    }
+}
+
 /// Where the parser is inside an escape sequence.
 #[derive(Debug)]
 enum State {
@@ -340,6 +371,16 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invisible_characters_are_stripped() {
+        let hidden = "ghp_\u{200B}abc \u{202E}evil\u{202C} \u{E0049}\u{E0067}x\u{FEFF}";
+        assert_eq!(strip_invisible(hidden), "ghp_abc evil x");
+        assert!(matches!(
+            strip_invisible("plain ñ 😀"),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
 
     fn text(raw: &str) -> Vec<String> {
         clean(raw.as_bytes()).lines
