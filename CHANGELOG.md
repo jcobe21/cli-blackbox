@@ -58,7 +58,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `</session>` was escaped before.
 - The per-session secret in bbx's shell markers is no longer part of the
   startup file's name, which showed in the recorded shell's command line
-  (`bash --rcfile …`) and `ZDOTDIR` (ADR 002).
+  (`bash --rcfile …`) and `ZDOTDIR` (ADR 002). The startup file that holds it
+  now removes itself as soon as the shell has read it: left on disk for the
+  whole recording, a program run in it could read the secret and print a
+  fake command into the session.
 
 ## [0.2.0] - 2026-12-10
 

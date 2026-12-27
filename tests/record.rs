@@ -1187,6 +1187,47 @@ fn without_track_files_no_file_is_looked_at_in(shell: Shell) {
     assert!(!meta.contains("track_files"), "{meta}");
 }
 
+/// Files under `dir` (one level of folders down) that hold `text`.
+fn files_holding(dir: &std::path::Path, text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut dirs = vec![dir.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        for entry in fs::read_dir(&d).unwrap() {
+            let path = entry.unwrap().path();
+            let meta = fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() && d == dir {
+                dirs.push(path);
+            } else if meta.is_file()
+                && fs::read(&path)
+                    .unwrap_or_default()
+                    .windows(text.len())
+                    .any(|w| w == text.as_bytes())
+            {
+                found.push(path);
+            }
+        }
+    }
+    found
+}
+
+/// The startup file holds the marker nonce; once the shell has read it, it
+/// is gone, so a program run in the recording can't read the nonce there
+/// and forge a command (ADR 002). The hooks still work.
+#[test]
+fn the_startup_file_is_gone_once_the_shell_has_read_it() {
+    for_each_shell(the_startup_file_is_gone_once_the_shell_has_read_it_in);
+}
+
+fn the_startup_file_is_gone_once_the_shell_has_read_it_in(shell: Shell) {
+    let mut s = Recorded::start_tracking(shell, "e2e startup file");
+    let cmd = run(&mut s, "echo still-recorded");
+    assert_eq!(cmd["exit_code"], 0, "{cmd:#}");
+    let left = files_holding(s.tmp.path(), "__bbx_nonce=");
+    assert!(left.is_empty(), "{shell:?}: {left:?}");
+    s.type_line("exit");
+    s.wait_for_exit();
+}
+
 #[test]
 fn track_files_cleans_up_its_pipe() {
     for_each_shell(track_files_cleans_up_its_pipe_in);

@@ -38,7 +38,9 @@ ESC ] 6973 ; <nonce> ; <kind> [; <field>]* BEL
   through untouched. The nonce is a shell variable, not exported, so child programs
   don't inherit it. The startup files are named with a separate random value, so
   the nonce isn't in the shell's command line (`bash --rcfile …`) or `ZDOTDIR`,
-  which other processes can read in `/proc` (until 0.2.0 it was).
+  which other processes can read in `/proc` (until 0.2.0 it was). The file
+  that sets the nonce (the rcfile, or zsh's `.zshrc`) removes itself as its
+  first line, once the shell has it open (2026-12-27).
 - Timestamps are taken by `bbx` when a marker arrives, not by the shell.
 - `output.raw` holds the stream as the user saw it (markers removed). Event offsets
   point into that.
@@ -120,8 +122,9 @@ unchanged.
 ## Consequences
 
 - The user's terminal integrations keep working; `bbx` is invisible.
-- A program can't fake our markers without reading the nonce out of the shell or
-  out of its private (`0600`) startup file.
+- A program can't fake our markers without reading the nonce out of the shell's
+  memory. Its private (`0600`) startup file is gone by the time the first
+  command runs.
 - Escaping costs well under 1 ms per command (pure bash, no subprocess); reading
   `history 1` costs one small subshell per command line.
 - Commands run in nested shells (`ssh`, `sudo -i`, `docker exec`) aren't split into

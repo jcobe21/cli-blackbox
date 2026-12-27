@@ -46,14 +46,23 @@ pub fn new_nonce() -> Result<String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// The rcfile (bash) or `.zshrc` (zsh): the nonce, the answer pipe if any,
-/// then the hooks, which load the user's own rc first.
-fn rcfile(hooks: &str, nonce: &str, ack: Option<&Path>) -> String {
+/// The rcfile (bash) or `.zshrc` (zsh) at `own_path`: a line removing the
+/// file itself, the nonce, the answer pipe if any, then the hooks, which
+/// load the user's own rc first.
+///
+/// The file holds the nonce, and its path is in the shell's command line
+/// (`bash --rcfile …`): left on disk, any program run in the recording
+/// could read the nonce there and print markers that look like commands
+/// the user ran (ADR 002). The shell has the file open by then (bash has
+/// read it whole), so removing it right away is safe; bbx removes it too
+/// when the recording ends, in case the shell never got this far.
+fn rcfile(hooks: &str, nonce: &str, ack: Option<&Path>, own_path: &Path) -> String {
     let ack = match ack {
         Some(path) => format!("__bbx_ack={}\n", shell_quote(&path.to_string_lossy())),
         None => String::new(),
     };
-    format!("{GENERATED}__bbx_nonce={nonce}\n{ack}{hooks}")
+    let own = shell_quote(&own_path.to_string_lossy());
+    format!("{GENERATED}command rm -f -- {own} 2>/dev/null\n__bbx_nonce={nonce}\n{ack}{hooks}")
 }
 
 /// The `.zshenv` in bbx's ZDOTDIR: where that folder is, and the ZDOTDIR
@@ -148,17 +157,19 @@ impl ShellInit {
         // From here on, `drop` cleans up whatever was created.
         let init = Self { kind, path, ack };
         match kind {
-            ShellKind::Bash => {
-                write_new(&init.path, &rcfile(BASH_HOOKS, nonce, init.ack.as_deref()))?
-            }
+            ShellKind::Bash => write_new(
+                &init.path,
+                &rcfile(BASH_HOOKS, nonce, init.ack.as_deref(), &init.path),
+            )?,
             ShellKind::Zsh => {
                 write_new(
                     &init.path.join(".zshenv"),
                     &zshenv(&init.path, user_zdotdir),
                 )?;
+                let zshrc = init.path.join(".zshrc");
                 write_new(
-                    &init.path.join(".zshrc"),
-                    &rcfile(ZSH_HOOKS, nonce, init.ack.as_deref()),
+                    &zshrc,
+                    &rcfile(ZSH_HOOKS, nonce, init.ack.as_deref(), &zshrc),
                 )?;
             }
         }
@@ -249,7 +260,7 @@ mod tests {
     #[test]
     fn rcfile_sets_nonce_before_hooks() {
         for hooks in [BASH_HOOKS, ZSH_HOOKS] {
-            let rc = rcfile(hooks, "abc", None);
+            let rc = rcfile(hooks, "abc", None, Path::new("/run/x.rc"));
             assert!(!rc.contains("__bbx_ack="));
             let nonce_at = rc.find("__bbx_nonce=abc\n").unwrap();
             let hooks_at = rc.find("__bbx_preexec()").unwrap();
@@ -260,7 +271,12 @@ mod tests {
     #[test]
     fn ack_path_is_quoted_for_the_shell() {
         for hooks in [BASH_HOOKS, ZSH_HOOKS] {
-            let rc = rcfile(hooks, "abc", Some(Path::new("/run/it's here/x.ack")));
+            let rc = rcfile(
+                hooks,
+                "abc",
+                Some(Path::new("/run/it's here/x.ack")),
+                Path::new("/run/x.rc"),
+            );
             assert!(rc.contains(r"__bbx_ack='/run/it'\''s here/x.ack'"), "{rc}");
             assert!(rc.find("__bbx_ack=").unwrap() < rc.find("__bbx_preexec()").unwrap());
         }
@@ -272,6 +288,7 @@ mod tests {
             ZSH_HOOKS,
             "feed",
             Some(Path::new("/run/user/1000/bbx-feed.ack")),
+            Path::new("/run/user/1000/bbx-feed.zsh/.zshrc"),
         );
         let header = rc.strip_suffix(ZSH_HOOKS).unwrap();
         insta::assert_snapshot!(header);
