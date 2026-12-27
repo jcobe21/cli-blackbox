@@ -17,6 +17,7 @@ pub mod template;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -210,6 +211,7 @@ pub fn write(
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(store::PRIVATE_FILE_MODE)
         .open(&tmp)
         .with_context(|| format!("creating {}", tmp.display()))?;
     file.write_all(markdown.as_bytes())?;
@@ -611,7 +613,6 @@ fn read_diff(
 /// no absolute path, no symlink, no pipe or device (opening a pipe would
 /// wait forever for a writer).
 fn read_diff_file(session: &Path, rel: &str) -> Result<String> {
-    use std::os::unix::fs::OpenOptionsExt;
     use std::path::Component;
     let parts: Vec<Component> = Path::new(rel).components().collect();
     let inside = matches!(
@@ -871,8 +872,12 @@ mod tests {
 
         // A stale regular one (a crash mid-write) is fine too.
         fs::write(&temp_report, "half").unwrap();
-        write(&session, UtcOffset::UTC, None).unwrap();
+        let (path, _) = write(&session, UtcOffset::UTC, None).unwrap();
         assert!(!temp_report.exists());
+        // Private like the raw files: this one is not redacted.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     /// Control characters in a title, note, attachment name or command

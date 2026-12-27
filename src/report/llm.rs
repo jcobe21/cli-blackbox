@@ -14,6 +14,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::net::IpAddr;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -500,6 +501,7 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
+        .mode(crate::store::PRIVATE_FILE_MODE)
         .open(tmp)
         .with_context(|| format!("creating {}", tmp.display()))?;
     file.write_all(text.as_bytes())?;

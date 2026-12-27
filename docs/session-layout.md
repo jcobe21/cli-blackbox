@@ -22,12 +22,14 @@ sessions/<YYYYMMDD-HHMMSS>-<slug>/
 
 ## Permissions
 
-Versions after 0.2.0 create session folders `0700` and the raw files in them
-(`meta.json`, `events.jsonl`, `output.raw`, `diffs/*`) `0600`: they hold
-everything that was on screen, unredacted. The `sessions/` folder and the
-data folder get `0700` only when bbx creates them; one that already exists
-keeps its mode. Reports (`report.md`, `report-llm.md`) are redacted and keep
-the usual umask. Attachments keep their source file's permission bits.
+Versions after 0.2.0 create session folders and the `diffs/` and
+`attachments/` folders in them `0700`, and every file bbx writes there
+`0600`: the raw files (`meta.json`, `events.jsonl`, `output.raw`, diffs) hold
+everything that was on screen, unredacted, and so does a report written with
+`--no-redact`. Attachments keep only the owner's bits of their source file's
+mode (a read-only file stays read-only). The `sessions/` folder and the data
+folder get `0700` only when bbx creates them; one that already exists keeps
+its mode.
 
 ## Session id
 

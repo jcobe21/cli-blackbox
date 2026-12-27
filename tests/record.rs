@@ -1119,6 +1119,12 @@ fn track_files_records_changes_and_diffs_that_replay_in(shell: Shell) {
         .iter()
         .map(|e| dir.join(file(e)["diff"].as_str().unwrap()))
         .collect();
+    use std::os::unix::fs::PermissionsExt;
+    let mode = fs::metadata(dir.join("diffs"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o700, "the diffs folder is private");
     let mut all = String::new();
     for d in fs::read_dir(dir.join("diffs")).unwrap() {
         all += &fs::read_to_string(d.unwrap().path()).unwrap();

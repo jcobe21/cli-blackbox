@@ -10,7 +10,7 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, IsTerminal, Read};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -306,8 +306,14 @@ pub fn store_attachment(
         bail!("{} is not a regular file", source.display());
     }
     let dir = session_dir.join(ATTACHMENTS_DIR);
-    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let mode = meta.permissions().mode() & 0o666;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(store::PRIVATE_DIR_MODE)
+        .create(&dir)
+        .with_context(|| format!("creating {}", dir.display()))?;
+    // The owner's bits only (a read-only file stays read-only): the copy is
+    // as private as the session's other files.
+    let mode = meta.permissions().mode() & store::PRIVATE_FILE_MODE;
     let (name, mut dest) = claim_name(&dir, &safe_name(source.file_name()), mode)?;
     let dest_path = dir.join(&name);
     // One byte over the limit is enough to know the file grew past it.
@@ -521,6 +527,23 @@ mod tests {
         assert_eq!(fs::read(&copy).unwrap(), b"\x89PNG\0data");
         let mode = fs::metadata(&copy).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "a private file stays private");
+    }
+
+    /// The copy and its folder are as private as the session's other
+    /// files, whatever the original's mode; a read-only file stays
+    /// read-only.
+    #[test]
+    fn an_attached_copy_is_private() {
+        let f = fixture();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        for (source_mode, copy_mode) in [(0o644, 0o600), (0o444, 0o400), (0o755, 0o600)] {
+            let source = f.work.join(format!("log-{source_mode:o}.txt"));
+            fs::write(&source, b"x").unwrap();
+            fs::set_permissions(&source, fs::Permissions::from_mode(source_mode)).unwrap();
+            let (_, copy) = store_attachment(&f.session, &source, false, 1024, None).unwrap();
+            assert_eq!(mode(&copy), copy_mode, "{source_mode:o}");
+        }
+        assert_eq!(mode(&f.session.join(ATTACHMENTS_DIR)), 0o700);
     }
 
     /// `--max-size 18446744073709551615` parses, and the socket takes any

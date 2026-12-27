@@ -41,8 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- New session folders are private (`0700`), and the raw files in them
-  (`events.jsonl`, `output.raw`, `meta.json`, diffs) are `0600`. Before, they
+- New session folders are private (`0700`, also `diffs/` and `attachments/`),
+  and every file bbx writes in them is `0600`: the raw files (`events.jsonl`,
+  `output.raw`, `meta.json`, diffs), the reports (a `--no-redact` one is not
+  redacted) and attached copies (which kept the original's mode). Before, they
   followed the umask (often `0755`/`0644`) and were only private if your home
   folder was. A data folder that already exists keeps its mode; to make older
   sessions private, run

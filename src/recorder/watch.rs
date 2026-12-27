@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -209,7 +209,11 @@ fn changes(
     }
     if !patch.is_empty() {
         let dir = session_dir.join(DIFFS_DIR);
-        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(crate::store::PRIVATE_DIR_MODE)
+            .create(&dir)
+            .with_context(|| format!("creating {}", dir.display()))?;
         let path = session_dir.join(&diff_name);
         OpenOptions::new()
             .write(true)

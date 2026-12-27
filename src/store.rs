@@ -33,10 +33,11 @@ pub const ATTACHMENTS_DIR: &str = "attachments";
 /// Mode of the folders bbx creates for sessions: they hold everything that
 /// was on screen, unredacted, so only their owner may enter them.
 pub const PRIVATE_DIR_MODE: u32 = 0o700;
-/// Mode of the raw files in a session (`events.jsonl`, `output.raw`,
-/// `meta.json`, diffs). The folder is already private; this also keeps a
-/// copy made with `cp` private. Reports keep the usual umask: they are
-/// redacted and meant to be shared.
+/// Mode of every file bbx writes in a session (`events.jsonl`, `output.raw`,
+/// `meta.json`, diffs, attachments, `shared.json`, the reports). The folder
+/// is already private; this also keeps a copy made with `cp` private, and
+/// older sessions' folders aren't. Reports too: `--no-redact` writes them
+/// unredacted, and sharing one means sending it, not opening it to others.
 pub const PRIVATE_FILE_MODE: u32 = 0o600;
 
 /// Environment variable that overrides the data directory. Mainly for tests,
