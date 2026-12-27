@@ -250,7 +250,7 @@ An LLM can get things wrong: the write-up says which model wrote it, and
 - **Raw data stays unredacted on disk.** `events.jsonl` and `output.raw` hold
   exactly what was on your screen (and, after `bbx import`, what the assistant's
   commands printed), so treat session folders like shell history and do not
-  share them without review.
+  share them without review. New session folders are private to you (`0700`).
 - Keystrokes are not recorded, so a password typed at a hidden prompt never
   reaches the session.
 - `--track-files` never reads sensitive files (`.ssh`, `.env`, `*.key`, ...),

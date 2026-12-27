@@ -4,8 +4,9 @@
 //! The formats are documented in `docs/event-schema.md` and
 //! `docs/session-layout.md`; both are public contracts.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,15 @@ pub const OUTPUT_FILE: &str = "output.raw";
 pub const DIFFS_DIR: &str = "diffs";
 /// Folder for the files added with `bbx attach` (ADR 005).
 pub const ATTACHMENTS_DIR: &str = "attachments";
+
+/// Mode of the folders bbx creates for sessions: they hold everything that
+/// was on screen, unredacted, so only their owner may enter them.
+pub const PRIVATE_DIR_MODE: u32 = 0o700;
+/// Mode of the raw files in a session (`events.jsonl`, `output.raw`,
+/// `meta.json`, diffs). The folder is already private; this also keeps a
+/// copy made with `cp` private. Reports keep the usual umask: they are
+/// redacted and meant to be shared.
+pub const PRIVATE_FILE_MODE: u32 = 0o600;
 
 /// Environment variable that overrides the data directory. Mainly for tests,
 /// but also handy for keeping sessions on another disk.
@@ -261,6 +271,7 @@ impl EventLog {
         let file = OpenOptions::new()
             .append(true)
             .create_new(true)
+            .mode(PRIVATE_FILE_MODE)
             .open(path)
             .with_context(|| format!("creating {}", path.display()))?;
         // A file system without locks only loses that extra check.
@@ -437,7 +448,13 @@ impl Meta {
         let tmp = session_dir.join(format!("{META_FILE}.tmp"));
         let mut json = serde_json::to_string_pretty(self).context("serializing meta.json")?;
         json.push('\n');
-        let mut file = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(PRIVATE_FILE_MODE)
+            .open(&tmp)
+            .with_context(|| format!("creating {}", tmp.display()))?;
         file.write_all(json.as_bytes())?;
         file.sync_all()?;
         fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))?;
@@ -513,7 +530,12 @@ pub fn create_session_dir(
     const ID_FORMAT: &[BorrowedFormatItem<'static>] =
         format_description!("[year][month][day]-[hour][minute][second]");
 
-    fs::create_dir_all(sessions_dir)
+    // Only folders that don't exist yet get the private mode: a data folder
+    // the user set up (`BBX_DATA_DIR` on a team share, say) is left as is.
+    DirBuilder::new()
+        .recursive(true)
+        .mode(PRIVATE_DIR_MODE)
+        .create(sessions_dir)
         .with_context(|| format!("creating {}", sessions_dir.display()))?;
     let safe_title = Redactor::new(Scope::Secrets).redact(title).text;
     let base = format!("{}-{}", local_start.format(ID_FORMAT)?, slug(&safe_title));
@@ -525,7 +547,7 @@ pub fn create_session_dir(
             format!("{base}-{n}")
         };
         let path = sessions_dir.join(&id);
-        match fs::create_dir(&path) {
+        match DirBuilder::new().mode(PRIVATE_DIR_MODE).create(&path) {
             Ok(()) => return Ok(SessionDir { id, path }),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => {
@@ -1014,6 +1036,45 @@ mod tests {
             .map(|s| s.id)
             .collect();
         assert_eq!(listed, [a.id, b.id]);
+    }
+
+    #[test]
+    fn session_folders_and_raw_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("new/sessions");
+        let start = datetime!(2026-10-19 09:05:07 +2);
+        let s = create_session_dir(&sessions, "x", start).unwrap();
+        assert_eq!(mode(&s.path), 0o700);
+        assert_eq!(mode(&sessions), 0o700, "a folder bbx creates is private");
+        assert_eq!(mode(&dir.path().join("new")), 0o700);
+
+        EventLog::create(&s.path.join(EVENTS_FILE)).unwrap();
+        assert_eq!(mode(&s.path.join(EVENTS_FILE)), 0o600);
+        let meta = Meta {
+            schema_version: SCHEMA_VERSION,
+            title: "x".into(),
+            host: "h".into(),
+            user: "u".into(),
+            shell: "/bin/bash".into(),
+            cwd: "/".into(),
+            started_at: Timestamp::from_datetime(start),
+            ended_at: None,
+            track_files: false,
+        };
+        meta.write(&s.path).unwrap();
+        assert_eq!(mode(&s.path.join(META_FILE)), 0o600);
+    }
+
+    #[test]
+    fn an_existing_data_folder_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        create_session_dir(dir.path(), "x", datetime!(2026-10-19 09:05:07 +2)).unwrap();
+        let mode = fs::metadata(dir.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
     }
 
     fn dirs(ids: &[&str]) -> Vec<SessionDir> {

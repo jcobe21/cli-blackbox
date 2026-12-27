@@ -109,6 +109,6 @@ redacts every git SHA, UUID, checksum and base64 image in normal output.
     report: a command shown in three sections counts once.
   - Terminal views on this machine (`bbx list`, `bbx show`) are not redacted;
     nothing leaves the machine there.
-  - Session folders are created with the default umask (usually readable by
-    other local users). Making them 0700 is a separate change (on-disk
-    layout), left open.
+  - Session folders were created with the default umask (usually readable by
+    other local users). Since the release after 0.2.0 they are `0700` and
+    their raw files `0600` (see `docs/session-layout.md`, "Permissions").

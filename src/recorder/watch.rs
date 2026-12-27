@@ -15,7 +15,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use crate::files::{self, Snapshot};
-use crate::store::{FileChange, DIFFS_DIR};
+use crate::store::{FileChange, DIFFS_DIR, PRIVATE_FILE_MODE};
 
 /// How long a command's start or end may wait for its file check. Past
 /// this, tracking is switched off for the rest of the session.
@@ -214,6 +214,7 @@ fn changes(
         OpenOptions::new()
             .write(true)
             .create_new(true)
+            .mode(PRIVATE_FILE_MODE)
             .open(&path)
             .and_then(|mut f| f.write_all(patch.as_bytes()))
             .with_context(|| format!("writing {}", path.display()))?;

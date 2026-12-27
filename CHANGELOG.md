@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Security
+
+- New session folders are private (`0700`), and the raw files in them
+  (`events.jsonl`, `output.raw`, `meta.json`, diffs) are `0600`. Before, they
+  followed the umask (often `0755`/`0644`) and were only private if your home
+  folder was. A data folder that already exists keeps its mode; to make older
+  sessions private, run
+  `chmod -R go-rwx ~/.local/share/cli-blackbox/sessions` (on macOS,
+  `~/Library/Application\ Support/cli-blackbox/sessions`).
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

@@ -19,6 +19,7 @@ mod watch;
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -109,6 +110,7 @@ pub fn start(title: &str, track_files: bool) -> Result<i32> {
     let raw = OpenOptions::new()
         .append(true)
         .create_new(true)
+        .mode(store::PRIVATE_FILE_MODE)
         .open(&raw_path)
         .with_context(|| format!("creating {}", raw_path.display()))?;
     log.append(EventKind::SessionStart {
