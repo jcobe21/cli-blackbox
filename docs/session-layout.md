@@ -82,10 +82,13 @@ Written atomically, `0600`.
 
 | Field        | Type   | Meaning                                              |
 |--------------|--------|------------------------------------------------------|
-| `shared_at`  | string | RFC 3339 UTC, when it was shared.                    |
-| `expires_at` | string | RFC 3339 UTC. From then on the session counts as not shared. |
+| `shared_at`  | string | When it was shared. RFC 3339, UTC, microseconds, like event timestamps (`2026-12-27T10:00:00.000000Z`). |
+| `expires_at` | string | Same format. From then on the session counts as not shared. |
 
-A file bbx can't read counts as not shared. Added 2026-12-27 (additive).
+A file bbx can't read, or can't have written, counts as not shared: a
+symlink or anything but a regular file, more than 4 KiB, `shared_at` more
+than a day ahead of the clock, or `expires_at` not after `shared_at` or more
+than 365 days after it. Added 2026-12-27 (additive).
 
 ## `meta.json`
 

@@ -7,7 +7,7 @@
 //! is not a lock: an agent running as the user can read the raw files.
 
 use std::fs::{self, OpenOptions};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -40,17 +40,53 @@ pub enum Status {
     NotShared,
 }
 
+/// Largest `shared.json` read; bbx writes about 100 bytes.
+const MAX_SHARE_BYTES: u64 = 4096;
+/// How far ahead of this machine's clock `shared_at` may be, for a session
+/// shared on a machine whose clock was a little off.
+const CLOCK_SLACK: Duration = Duration::days(1);
+
 /// The share status of the session in `dir` at `now`. A `shared.json` bbx
-/// can't read counts as not shared: when in doubt, don't hand data out.
+/// can't read, or that bbx can't have written, counts as not shared: when in
+/// doubt, don't hand data out. That covers a symlink, a pipe (which would
+/// block), a huge file, a share made in the future and one longer than
+/// [`MAX_DAYS`].
 pub fn status(dir: &Path, now: Timestamp) -> Status {
-    let Ok(text) = fs::read_to_string(dir.join(SHARE_FILE)) else {
+    let Some(text) = read_small_file(&dir.join(SHARE_FILE)) else {
         return Status::NotShared;
     };
-    match serde_json::from_str::<Share>(&text) {
-        Ok(share) if share.expires_at.datetime() > now.datetime() => Status::Shared(share),
-        Ok(share) => Status::Expired(share),
-        Err(_) => Status::NotShared,
+    let Ok(share) = serde_json::from_str::<Share>(&text) else {
+        return Status::NotShared;
+    };
+    let (from, until) = (share.shared_at.datetime(), share.expires_at.datetime());
+    let possible = from <= now.datetime() + CLOCK_SLACK
+        && until > from
+        && until - from <= Duration::days(i64::from(MAX_DAYS));
+    if !possible {
+        Status::NotShared
+    } else if until > now.datetime() {
+        Status::Shared(share)
+    } else {
+        Status::Expired(share)
     }
+}
+
+/// The text of the regular file at `path`, if it is one, not a symlink and
+/// at most [`MAX_SHARE_BYTES`] long.
+fn read_small_file(path: &Path) -> Option<String> {
+    let flags = rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_SHARE_BYTES {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MAX_SHARE_BYTES).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 /// Refuses unless a person is at a terminal: stdin and stderr are terminals
@@ -163,6 +199,56 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(SHARE_FILE), "{not json").unwrap();
         let now = at(datetime!(2026-12-27 10:00 UTC));
+        assert_eq!(status(dir.path(), now), Status::NotShared);
+    }
+
+    /// A `shared.json` bbx can't have written doesn't share anything, and
+    /// none of them can hang or flood `bbx context`.
+    #[test]
+    fn a_share_bbx_could_not_have_written_is_no_share() {
+        let now = at(datetime!(2026-12-27 10:00 UTC));
+        let write = |shared: &str, expires: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let json = format!(r#"{{"shared_at":"{shared}","expires_at":"{expires}"}}"#);
+            fs::write(dir.path().join(SHARE_FILE), json).unwrap();
+            status(dir.path(), now)
+        };
+        // As bbx writes it: shared.
+        assert!(matches!(
+            write("2026-12-27T09:00:00.000000Z", "2027-01-03T09:00:00.000000Z"),
+            Status::Shared(_)
+        ));
+        // Longer than MAX_DAYS, made in the future, or ending before it began.
+        for (shared, expires) in [
+            ("2026-12-27T09:00:00.000000Z", "9999-01-01T00:00:00.000000Z"),
+            ("2027-06-01T00:00:00.000000Z", "2027-06-08T00:00:00.000000Z"),
+            ("2026-12-27T09:00:00.000000Z", "2026-12-20T09:00:00.000000Z"),
+        ] {
+            assert_eq!(
+                write(shared, expires),
+                Status::NotShared,
+                "{shared} {expires}"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SHARE_FILE);
+        // A symlink to a real share elsewhere.
+        let real = dir.path().join("elsewhere.json");
+        share(&session(dir.path()), 7, now).unwrap();
+        fs::rename(&path, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &path).unwrap();
+        assert_eq!(status(dir.path(), now), Status::NotShared);
+        fs::remove_file(&path).unwrap();
+        // A pipe: must not block.
+        crate::sys::make_fifo(&path).unwrap();
+        assert_eq!(status(dir.path(), now), Status::NotShared);
+        fs::remove_file(&path).unwrap();
+        // A folder, and a file far bigger than any share.
+        fs::create_dir(&path).unwrap();
+        assert_eq!(status(dir.path(), now), Status::NotShared);
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, " ".repeat(10_000)).unwrap();
         assert_eq!(status(dir.path(), now), Status::NotShared);
     }
 
