@@ -22,7 +22,7 @@ sessions/<YYYYMMDD-HHMMSS>-<slug>/
 
 ## Permissions
 
-Versions after 0.2.0 create session folders and the `diffs/` and
+Since 0.2.1, bbx creates session folders and the `diffs/` and
 `attachments/` folders in them `0700`, and every file bbx writes there
 `0600`: the raw files (`meta.json`, `events.jsonl`, `output.raw`, diffs) hold
 everything that was on screen, unredacted, and so does a report written with

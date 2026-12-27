@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## [0.2.1] - 2026-12-27
+
 ### Added
 
 - `bbx context [<id|last|live>]` prints a short, redacted account of a session
@@ -251,6 +253,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bbx rm` refuses a session recorded in another terminal (its `events.jsonl`
   is locked) instead of only warning; with `--yes` it deleted the recording.
 
-[Unreleased]: https://github.com/jcobe21/cli-blackbox/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jcobe21/cli-blackbox/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/jcobe21/cli-blackbox/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/jcobe21/cli-blackbox/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jcobe21/cli-blackbox/releases/tag/v0.1.0

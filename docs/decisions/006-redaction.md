@@ -110,5 +110,5 @@ redacts every git SHA, UUID, checksum and base64 image in normal output.
   - Terminal views on this machine (`bbx list`, `bbx show`) are not redacted;
     nothing leaves the machine there.
   - Session folders were created with the default umask (usually readable by
-    other local users). Since the release after 0.2.0 they are `0700` and
+    other local users). Since 0.2.1 they are `0700` and
     their raw files `0600` (see `docs/session-layout.md`, "Permissions").
