@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bbx report --llm`: text in the session can no longer close the prompt's
   `<session>` block by writing the tag in capitals (`</SESSION>`); only
   `</session>` was escaped before.
+- The per-session secret in bbx's shell markers is no longer part of the
+  startup file's name, which showed in the recorded shell's command line
+  (`bash --rcfile …`) and `ZDOTDIR` (ADR 002).
 
 ## [0.2.0] - 2026-12-10
 

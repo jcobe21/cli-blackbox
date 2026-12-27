@@ -91,6 +91,10 @@ pub struct ShellInit {
 }
 
 impl ShellInit {
+    /// The files are named with a random value of their own, not the marker
+    /// nonce: a path shows in the shell's command line (`bash --rcfile …`)
+    /// or environment (`ZDOTDIR`), which any process of the user can read
+    /// in `/proc`, and the nonce must stay out of sight (ADR 002).
     pub fn create(kind: ShellKind, nonce: &str, track_files: bool) -> Result<Self> {
         // XDG_RUNTIME_DIR is private to the user; /tmp is the fallback.
         let dir = std::env::var_os("XDG_RUNTIME_DIR")
@@ -98,26 +102,35 @@ impl ShellInit {
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
         let user_zdotdir = std::env::var_os("ZDOTDIR");
-        Self::create_in(&dir, kind, nonce, track_files, user_zdotdir.as_deref())
+        let name = new_nonce()?;
+        Self::create_in(
+            &dir,
+            kind,
+            nonce,
+            &name,
+            track_files,
+            user_zdotdir.as_deref(),
+        )
     }
 
     fn create_in(
         dir: &Path,
         kind: ShellKind,
         nonce: &str,
+        name: &str,
         track_files: bool,
         user_zdotdir: Option<&OsStr>,
     ) -> Result<Self> {
         let ack = if track_files {
-            let ack = dir.join(format!("bbx-{nonce}.ack"));
+            let ack = dir.join(format!("bbx-{name}.ack"));
             crate::sys::make_fifo(&ack).with_context(|| format!("creating {}", ack.display()))?;
             Some(ack)
         } else {
             None
         };
         let path = match kind {
-            ShellKind::Bash => dir.join(format!("bbx-{nonce}.bashrc")),
-            ShellKind::Zsh => dir.join(format!("bbx-{nonce}.zsh")),
+            ShellKind::Bash => dir.join(format!("bbx-{name}.bashrc")),
+            ShellKind::Zsh => dir.join(format!("bbx-{name}.zsh")),
         };
         if kind == ShellKind::Zsh {
             // Fails if it exists, so the folder is ours alone.
@@ -286,6 +299,7 @@ mod tests {
         let init = ShellInit::create_in(
             dir.path(),
             ShellKind::Zsh,
+            "abc",
             "feed",
             false,
             Some(OsStr::new("/home/user/zdot")),
@@ -300,7 +314,7 @@ mod tests {
         let env = fs::read_to_string(zdotdir.join(".zshenv")).unwrap();
         assert!(env.contains("export ZDOTDIR='/home/user/zdot'\n"), "{env}");
         let rc = fs::read_to_string(zdotdir.join(".zshrc")).unwrap();
-        assert!(rc.contains("__bbx_nonce=feed\n") && rc.ends_with(ZSH_HOOKS));
+        assert!(rc.contains("__bbx_nonce=abc\n") && rc.ends_with(ZSH_HOOKS));
 
         let mut cmd = CommandBuilder::new("/bin/zsh");
         init.apply(&mut cmd);
@@ -311,16 +325,21 @@ mod tests {
         fs::write(zdotdir.join(".zcompdump"), "x").unwrap();
         drop(init);
         assert!(!zdotdir.exists());
-        // A second recording with the same nonce would fail, not share it.
+        // A second recording with the same name would fail, not share it.
         fs::create_dir(&zdotdir).unwrap();
-        assert!(ShellInit::create_in(dir.path(), ShellKind::Zsh, "feed", false, None).is_err());
+        assert!(
+            ShellInit::create_in(dir.path(), ShellKind::Zsh, "abc", "feed", false, None).is_err()
+        );
     }
 
     #[test]
     fn bash_gets_an_rcfile() {
         let dir = tempfile::tempdir().unwrap();
-        let init = ShellInit::create_in(dir.path(), ShellKind::Bash, "feed", false, None).unwrap();
+        let init =
+            ShellInit::create_in(dir.path(), ShellKind::Bash, "abc", "feed", false, None).unwrap();
         let rcfile = dir.path().join("bbx-feed.bashrc");
+        let rc = fs::read_to_string(&rcfile).unwrap();
+        assert!(rc.contains("__bbx_nonce=abc\n"));
         let mut cmd = CommandBuilder::new("/bin/bash");
         init.apply(&mut cmd);
         assert_eq!(
@@ -340,7 +359,7 @@ mod tests {
     fn tracking_creates_and_removes_a_private_pipe() {
         for kind in [ShellKind::Bash, ShellKind::Zsh] {
             let dir = tempfile::tempdir().unwrap();
-            let init = ShellInit::create_in(dir.path(), kind, "feed", true, None).unwrap();
+            let init = ShellInit::create_in(dir.path(), kind, "abc", "feed", true, None).unwrap();
             let ack = init.ack_path().unwrap().to_path_buf();
             let meta = fs::metadata(&ack).unwrap();
             use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -349,6 +368,31 @@ mod tests {
             drop(init);
             assert!(!ack.exists());
             assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_nonce_is_not_in_any_path_or_argument() {
+        let nonce = new_nonce().unwrap();
+        for kind in [ShellKind::Bash, ShellKind::Zsh] {
+            let dir = tempfile::tempdir().unwrap();
+            let init = ShellInit::create_in(dir.path(), kind, &nonce, "feed", true, None).unwrap();
+            let mut cmd = CommandBuilder::new("/bin/sh");
+            init.apply(&mut cmd);
+            let mut seen: Vec<String> = cmd
+                .get_argv()
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            seen.extend(
+                cmd.get_env("ZDOTDIR")
+                    .map(|d| d.to_string_lossy().into_owned()),
+            );
+            seen.push(init.path.to_string_lossy().into_owned());
+            seen.extend(init.ack_path().map(|a| a.to_string_lossy().into_owned()));
+            for text in seen {
+                assert!(!text.contains(&nonce), "{kind:?}: {text}");
+            }
         }
     }
 

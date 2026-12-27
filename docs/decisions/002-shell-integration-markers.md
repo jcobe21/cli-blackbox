@@ -36,7 +36,9 @@ ESC ] 6973 ; <nonce> ; <kind> [; <field>]* BEL
 - `bbx` strips only markers carrying *this* session's nonce. Everything else, including
   OSC 133 and markers from other sessions (e.g. `cat` of an old `output.raw`), passes
   through untouched. The nonce is a shell variable, not exported, so child programs
-  don't inherit it.
+  don't inherit it. The startup files are named with a separate random value, so
+  the nonce isn't in the shell's command line (`bash --rcfile …`) or `ZDOTDIR`,
+  which other processes can read in `/proc` (until 0.2.0 it was).
 - Timestamps are taken by `bbx` when a marker arrives, not by the shell.
 - `output.raw` holds the stream as the user saw it (markers removed). Event offsets
   point into that.
@@ -118,7 +120,8 @@ unchanged.
 ## Consequences
 
 - The user's terminal integrations keep working; `bbx` is invisible.
-- A program can't fake our markers without reading the nonce out of the shell.
+- A program can't fake our markers without reading the nonce out of the shell or
+  out of its private (`0600`) startup file.
 - Escaping costs well under 1 ms per command (pure bash, no subprocess); reading
   `history 1` costs one small subshell per command line.
 - Commands run in nested shells (`ssh`, `sudo -i`, `docker exec`) aren't split into
