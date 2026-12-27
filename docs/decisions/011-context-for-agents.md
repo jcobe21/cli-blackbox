@@ -1,6 +1,6 @@
 # 011 — Context for AI agents (`bbx context`, `bbx share`)
 
-- **Status:** proposed (2026-12-27)
+- **Status:** accepted (2026-12-27), shipped in 0.2.1
 
 ## Context
 
@@ -151,9 +151,11 @@ contract; it can come with an MCP server, where structured output matters.
 
 ## Trial and kill criteria
 
-The feature stays only if it earns its place in real use. For about two
-weeks after it lands (lab work, `sudo`, work spread over several days), keep a
-tally of each time an agent was pointed at a session:
+The feature stays only if it earns its place in real use. It shipped in 0.2.1
+before this trial ran (the owner's decision), so the trial is a check after
+release: if it fails, a later version removes or changes the commands. For
+about two weeks after the release (lab work, `sudo`, work spread over several
+days), keep a tally of each time an agent was pointed at a session:
 
 1. **Win:** the agent learned something it could not have known otherwise
    (an earlier command that caused the failure, a fix already tried).
