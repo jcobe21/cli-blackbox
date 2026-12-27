@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   sessions private, run
   `chmod -R go-rwx ~/.local/share/cli-blackbox/sessions` (on macOS,
   `~/Library/Application\ Support/cli-blackbox/sessions`).
+- `bbx report --llm`: text in the session can no longer close the prompt's
+  `<session>` block by writing the tag in capitals (`</SESSION>`); only
+  `</session>` was escaped before.
 
 ## [0.2.0] - 2026-12-10
 

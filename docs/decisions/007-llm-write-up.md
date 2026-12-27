@@ -65,7 +65,8 @@ complete (atomic write).
    redirects are not followed. An `HTTPS_PROXY` from the environment is used
    for remote hosts but not for loopback.
 4. The model gets session text between `<session>` tags and is told it is
-   data, not instructions; `</session` inside the text is escaped.
+   data, not instructions; `</session` inside the text is escaped, in any
+   letter case.
 
 **Budget and trimming.** The prompt is cut to `--max-prompt-chars`
 (characters, closer to tokens than bytes; 48 000 ≈ 12 000 tokens, which a
