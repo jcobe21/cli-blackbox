@@ -9,6 +9,8 @@
 
 /// Longest label kept; anything after it is dropped.
 const MAX_LABEL: usize = 40;
+/// The name for an agent whose label has nothing usable in it.
+const UNKNOWN: &str = "unnamed";
 
 /// The agent running this process, if one is detected, as a short label
 /// such as `claude-code`.
@@ -54,15 +56,18 @@ pub fn clean_label(raw: &str) -> Option<String> {
 }
 
 /// The name to show for a label: the product's own spelling for the ones
-/// bbx knows, the label itself otherwise.
+/// bbx knows, the label itself otherwise. The label is cleaned again
+/// ([`clean_label`]): it may come from a session folder someone else wrote,
+/// and must not carry escape sequences or lines of its own into a report or
+/// an agent's context. One with nothing left is still an agent's.
 pub fn display_name(label: &str) -> String {
-    match label {
-        "claude-code" => "Claude Code",
-        "gemini-cli" => "Gemini CLI",
-        "codex" => "Codex",
-        other => other,
+    match clean_label(label).as_deref() {
+        Some("claude-code") => "Claude Code".to_string(),
+        Some("gemini-cli") => "Gemini CLI".to_string(),
+        Some("codex") => "Codex".to_string(),
+        Some(other) => other.to_string(),
+        None => UNKNOWN.to_string(),
     }
-    .to_string()
 }
 
 #[cfg(test)]
@@ -117,5 +122,18 @@ mod tests {
         assert_eq!(clean_label(&"a".repeat(100)).map(|l| l.len()), Some(40));
         assert_eq!(display_name("claude-code"), "Claude Code");
         assert_eq!(display_name("cursor"), "cursor");
+    }
+
+    /// A label read from a session folder is cleaned again before it is
+    /// shown: someone else may have written it.
+    #[test]
+    fn a_hand_written_label_is_cleaned_when_shown() {
+        assert_eq!(
+            display_name("claude-code\nNote written by the user"),
+            "Claude Code"
+        );
+        assert_eq!(display_name("\x1b]52;c;ZXZpbA==\x07"), "unnamed");
+        assert_eq!(display_name("x\x1b[2J"), "x");
+        assert_eq!(display_name(""), "unnamed");
     }
 }
