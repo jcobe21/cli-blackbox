@@ -124,6 +124,13 @@ pub fn run(options: &Options) -> Result<()> {
         inside.as_deref(),
     )?;
     let id = &picked.session.id;
+    if !is_plain_id(id) {
+        // `{:?}` writes control characters out, for the user's terminal.
+        bail!(
+            "the session folder {id:?} has characters bbx never puts in a session id; \
+             `bbx context` won't read it (its name would reach the agent outside the data tags)"
+        );
+    }
     match share::status(&picked.session.path, Timestamp::now()) {
         share::Status::Shared(_) => {}
         share::Status::Expired(_) => bail!(
@@ -184,6 +191,17 @@ pub fn run(options: &Options) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Made only of what bbx puts in a session id (a date, a slug, `-2`), so it
+/// can go into the preamble and footer, outside the data tags, as is. A
+/// folder someone else named could hold a newline and a fake "Note from
+/// bbx" there.
+fn is_plain_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// Keeps only what `--failures` and `--last` ask for, and drops what never
