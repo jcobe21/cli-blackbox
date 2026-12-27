@@ -655,13 +655,64 @@ pub fn build_prompt(
     sanitize: &dyn Fn(&str) -> String,
 ) -> Built {
     let system = INSTRUCTIONS.to_string();
-    let header = session_header(session, local, sanitize);
-    let mut items = items(session, local, sanitize);
-
     let max_user = max_chars.saturating_sub(system.chars().count());
-    let frame = "<session>\n\n</session>\n".chars().count();
-    let fixed = header.chars().count() + frame + NOTICE_RESERVE;
-    fit(&mut items, max_user.saturating_sub(fixed));
+    let framed = frame_session(
+        session,
+        &Frame {
+            local,
+            max_chars: max_user,
+            limit: max_chars,
+            tag: "session",
+            live: false,
+        },
+        sanitize,
+    );
+    Built {
+        prompt: Prompt {
+            system,
+            user: framed.text,
+        },
+        trimmed: framed.trimmed,
+    }
+}
+
+/// How [`frame_session`] lays a session out.
+pub(crate) struct Frame<'a> {
+    pub local: UtcOffset,
+    /// Room for the whole text, notice and tags included, in characters.
+    pub max_chars: usize,
+    /// The size limit the notice names (for the prompt: system part included).
+    pub limit: usize,
+    /// Name of the tags around the session text.
+    pub tag: &'a str,
+    /// Still being recorded, so a missing end is no sign of trouble.
+    pub live: bool,
+}
+
+/// A session laid out as text within a budget.
+pub(crate) struct Framed {
+    pub text: String,
+    /// Something had to be left out or shortened to fit.
+    pub trimmed: bool,
+}
+
+/// A session as text between `<tag>` tags, trimmed failures-first to fit
+/// `frame.max_chars`, with a notice before the tags when something was left
+/// out. Shared by the LLM prompt and `bbx context` (ADR 011), so both trim
+/// the same way. All session text goes through `sanitize`, and recorded text
+/// can't close the tags.
+pub(crate) fn frame_session(
+    session: &Session,
+    frame: &Frame<'_>,
+    sanitize: &dyn Fn(&str) -> String,
+) -> Framed {
+    let tag = frame.tag;
+    let header = session_header(session, frame.local, frame.live, sanitize);
+    let mut items = items(session, frame.local, sanitize);
+
+    let wrap = |notice: &str, body: &str| format!("{notice}<{tag}>\n{body}\n</{tag}>\n");
+    let fixed = header.chars().count() + wrap("", "").chars().count() + NOTICE_RESERVE;
+    fit(&mut items, frame.max_chars.saturating_sub(fixed));
 
     let mut body = header;
     let mut dropped: Vec<usize> = Vec::new();
@@ -678,8 +729,8 @@ pub fn build_prompt(
         }
     }
     flush_dropped(&mut body, &mut dropped);
-    // Session text can't end the session block early.
-    let body = escape_closing_tag(&body, "session");
+    // Session text can't end the block early.
+    let body = escape_closing_tag(&body, tag);
 
     let blocks = || {
         items.iter().filter_map(|i| match i {
@@ -699,26 +750,23 @@ pub fn build_prompt(
         dropped: numbers(Level::Dropped).len(),
         cut: false,
     };
-    let wrap = |notice: &str, body: &str| format!("{notice}<session>\n{body}\n</session>\n");
-    let mut user = wrap(&trims.notice(max_chars), &body);
+    let mut text = wrap(&trims.notice(frame.limit), &body);
     let mut trimmed = !trims.is_empty();
-    if user.chars().count() > max_user {
+    if text.chars().count() > frame.max_chars {
         // Last resort: even failures alone don't fit. Cut the end off.
         let trims = Trims { cut: true, ..trims };
-        let notice = trims.notice(max_chars);
+        let notice = trims.notice(frame.limit);
         let marker = "\n[… the rest of the session was cut off to fit the size limit …]\n";
-        let room = max_user
+        let room = frame
+            .max_chars
             .saturating_sub(wrap(&notice, "").chars().count())
             .saturating_sub(marker.chars().count());
         let mut cut: String = body.chars().take(room).collect();
         cut.push_str(marker);
-        user = wrap(&notice, &cut);
+        text = wrap(&notice, &cut);
         trimmed = true;
     }
-    Built {
-        prompt: Prompt { system, user },
-        trimmed,
-    }
+    Framed { text, trimmed }
 }
 
 fn flush_dropped(body: &mut String, dropped: &mut Vec<usize>) {
@@ -853,6 +901,7 @@ fn fit(items: &mut [Item], budget: usize) {
 fn session_header(
     session: &Session,
     local: UtcOffset,
+    live: bool,
     sanitize: &dyn Fn(&str) -> String,
 ) -> String {
     let meta = &session.meta;
@@ -865,6 +914,12 @@ fn session_header(
             fmt(end.datetime().to_offset(local), TIME),
             fmt(start, OFFSET),
             crate::view::format_duration(end.datetime() - meta.started_at.datetime())
+        ),
+        None if live => format!(
+            "{} {} (UTC{}), still being recorded",
+            fmt(start, DATE),
+            fmt(start, TIME),
+            fmt(start, OFFSET)
         ),
         None => format!(
             "{} {} (UTC{}), did not finish normally",
