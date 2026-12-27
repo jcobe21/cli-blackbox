@@ -344,15 +344,35 @@ fn pick_prefers_the_session_being_recorded() {
     let picked = pick(sessions, Some(&old.id), None).unwrap();
     assert_eq!(picked.session.id, old.id);
 
-    // Inside a recorded shell, that session wins.
+    // Inside a recorded shell, that session wins over a newer live one.
+    let other = new_session(sessions, "other", 300);
+    let mut other_log = EventLog::create(&other.path.join(store::EVENTS_FILE)).unwrap();
+    other_log
+        .append(EventKind::Note {
+            text: "y".into(),
+            by: None,
+        })
+        .unwrap();
+    let picked = pick(sessions, None, Some(&live.id)).unwrap();
+    assert_eq!(
+        (picked.session.id.as_str(), picked.live),
+        (live.id.as_str(), true)
+    );
+    // A `BBX_SESSION_ID` whose recording ended (left in a tmux server
+    // started inside it) is ignored, not called live.
     let picked = pick(sessions, None, Some(&old.id)).unwrap();
-    assert_eq!(picked.session.id, old.id);
+    assert_eq!(
+        (picked.session.id.as_str(), picked.live),
+        (other.id.as_str(), true)
+    );
+    assert_eq!(picked.other_live, vec![live.id.clone()]);
+    drop(other_log);
 
     drop(log);
     let picked = pick(sessions, None, None).unwrap();
     assert_eq!(
         (picked.session.id.as_str(), picked.live),
-        (newest.id.as_str(), false)
+        (other.id.as_str(), false)
     );
     let err = pick(sessions, Some("live"), None).unwrap_err().to_string();
     assert!(err.contains("no session is being recorded"), "{err}");

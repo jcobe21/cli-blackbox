@@ -60,7 +60,9 @@ pub struct Picked {
 /// The session `target` names (see [`Options::target`]). "Live" means its
 /// recorder holds the lock on `events.jsonl` (ADR 005). `inside` is the
 /// `BBX_SESSION_ID` of the recorded shell bbx runs in, if any: that session
-/// wins; elsewhere the live session whose log changed last is taken.
+/// wins while it is being recorded; elsewhere the live session whose log
+/// changed last is taken. A finished one is ignored: the variable outlives
+/// its recording in a tmux or screen server started inside it.
 pub fn pick(sessions_dir: &Path, target: Option<&str>, inside: Option<&str>) -> Result<Picked> {
     let sessions = store::list_sessions(sessions_dir)?;
     let live_now = |s: &SessionDir| store::is_locked(s);
@@ -74,7 +76,7 @@ pub fn pick(sessions_dir: &Path, target: Option<&str>, inside: Option<&str>) -> 
         });
     }
     if let Some(id) = inside.filter(|id| !id.is_empty()) {
-        if let Some(session) = sessions.iter().find(|s| s.id == id) {
+        if let Some(session) = sessions.iter().find(|s| s.id == id && live_now(s)) {
             return Ok(Picked {
                 session: session.clone(),
                 live: true,
