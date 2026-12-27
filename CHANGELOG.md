@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   line, so a 114-command session trimmed to 12 000 characters came out at
   2 800. Now a run counts once, and the room left after trimming is given back,
   failures first (ADR 007).
+- `bbx show`, `bbx report` and `bbx report --llm` no longer warn that a session
+  "didn't finish normally (crash, kill or lost connection)" while it is still
+  being recorded, nor that its last line was cut off.
 
 ### Security
 

@@ -370,7 +370,14 @@ pub fn load_with(session: &SessionDir, lenient: bool) -> Result<Session> {
         }
         Err(err) => return Err(err),
     };
-    if read.truncated {
+    let ended = read
+        .events
+        .iter()
+        .any(|e| matches!(e.kind, EventKind::SessionEnd { .. }));
+    // Still being recorded: no end yet and a last line half written are
+    // normal, not signs of a crash.
+    let live = !ended && store::is_locked(session);
+    if read.truncated && !live {
         warnings.push(
             "The last line of `events.jsonl` was cut off: the recorder stopped while writing it."
                 .to_string(),
@@ -385,11 +392,7 @@ pub fn load_with(session: &SessionDir, lenient: bool) -> Result<Session> {
             read.unknown
         ));
     }
-    let ended = read
-        .events
-        .iter()
-        .any(|e| matches!(e.kind, EventKind::SessionEnd { .. }));
-    if !ended {
+    if !ended && !live {
         warnings.push(
             "The recording didn't finish normally (crash, kill or lost connection): \
              the last command may be incomplete."
@@ -746,6 +749,34 @@ mod tests {
                 assert!(c.output.lines.is_empty(), "{c:?}");
             }
         }
+    }
+
+    /// A session still being recorded has no end yet and may have a half
+    /// written last line: neither is reported as a crash until the recorder
+    /// lets go of its lock.
+    #[test]
+    fn a_live_session_is_not_called_crashed() {
+        use rustix::fs::{flock, FlockOperation};
+        let (_tmp, session) = session_with(
+            &[
+                r#"{"schema_version":1,"seq":1,"ts":"2026-10-22T14:00:05Z","type":"command_start","cmd":"ls","cwd":"/w","started_at":"2026-10-22T14:00:05Z","output_offset":0}"#,
+            ],
+            "",
+        );
+        let events = session.path.join(store::EVENTS_FILE);
+        let mut file = fs::OpenOptions::new().append(true).open(&events).unwrap();
+        file.write_all(br#"{"schema_version":1,"seq":2,"#).unwrap();
+        flock(&file, FlockOperation::NonBlockingLockExclusive).unwrap();
+        let loaded = load_with(&session, true).unwrap();
+        let warnings = loaded.warnings.join("\n");
+        assert!(!warnings.contains("didn't finish"), "{warnings}");
+        assert!(!warnings.contains("cut off"), "{warnings}");
+
+        drop(file);
+        let loaded = load_with(&session, true).unwrap();
+        let warnings = loaded.warnings.join("\n");
+        assert!(warnings.contains("didn't finish normally"), "{warnings}");
+        assert!(warnings.contains("was cut off"), "{warnings}");
     }
 
     /// A command event naming `diff` as its diff file.
