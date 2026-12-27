@@ -222,10 +222,14 @@ pub fn write(
 /// shows: title, folders, commands (also what "How to reproduce" repeats),
 /// whole outputs, notes, attachment and file paths and whole diffs. Done before rendering,
 /// because rendering shortens and trims, and a cut could leave part of a
-/// secret that no rule recognises any more.
+/// secret that no rule recognises any more. Invisible characters go first
+/// ([`clean::strip_invisible`]): one inside a token would split it past the
+/// rules.
 pub fn redact(session: &mut Session, redactor: Redactor) {
     let mut found = Findings::default();
-    let mut clean = |text: &mut String| *text = redactor.redact_into(text, &mut found);
+    let mut clean = |text: &mut String| {
+        *text = redactor.redact_into(&clean::strip_invisible(text), &mut found);
+    };
     clean(&mut session.meta.title);
     clean(&mut session.meta.cwd);
     for entry in &mut session.entries {

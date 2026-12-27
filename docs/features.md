@@ -198,7 +198,7 @@ Added 2026-12-27, not released yet. Design and reasons:
 | Without an id: the session being recorded (`BBX_SESSION_ID` inside it; elsewhere the live one whose log changed last, found by the recorder's lock), else the last one | ✅ |
 | Trimmed to `--max-chars` (12 000, at least 2 000) by ADR 007's failures-first budget, shared with the `--llm` prompt; what was left out is said | ✅ |
 | `--failures`, `--last N`, `--cmd N` (one command in full, at most 64 KiB, head and tail) | ✅ |
-| Always redacted (`--redact-pii` optional, no `--no-redact`); invisible Unicode removed before redaction (also in the `--llm` prompt); control characters written out | ✅ |
+| Always redacted (`--redact-pii` optional, no `--no-redact`); invisible Unicode removed before redaction (also in the `--llm` prompt, a redacted `report.md` and the session id); control characters written out | ✅ |
 | Framed as data: random `<bbx-data-…>` tags, a preamble outside them, closing tags in the text escaped in any letter case | ✅ |
 | Diffs never included; attachments by name only; AI assistant commands marked | ✅ |
 | Only shared sessions; a refusal prints nothing of the session and says what to run | ✅ (end to end) |

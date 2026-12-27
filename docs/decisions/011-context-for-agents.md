@@ -96,9 +96,11 @@ contract; it can come with an MCP server, where structured output matters.
    `bbx show` at that moment; a later `bbx import` can shift them (ADR 009).
 3. **Always redacted.** Every text goes through ADR 006's redactor; there is no
    `--no-redact` for this command. Before redaction, invisible Unicode is
-   removed (zero-width characters, bidi controls, the U+E0000 tag block, BOM),
+   removed (Unicode's default-ignorable set: zero-width characters, bidi
+   controls, variation selectors, Hangul fillers, the U+E0000 tag block, BOM),
    so it can neither hide a secret from the rules nor hide text from the user;
-   the same now applies to the `--llm` prompt. Control characters are written
+   the same now applies to the `--llm` prompt, a redacted `report.md` and the
+   title a session id is made from. Control characters are written
    out as in `bbx show`.
 4. **Output is framed as untrusted data.** The session text sits between
    `<bbx-data-XXXXXXXX>` tags with a fresh random suffix, preceded (outside the

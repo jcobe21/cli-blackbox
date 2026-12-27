@@ -26,19 +26,35 @@ pub fn clean(raw: &[u8]) -> CleanOutput {
 }
 
 /// Characters that show as nothing (or reorder what is around them) but a
-/// model still reads: zero-width characters, bidi controls, the BOM and the
-/// U+E0000 "tag" block. Recorded text could use them to hide instructions
+/// model still reads. Recorded text could use them to hide instructions
 /// from the user or split a secret so the redaction rules miss it.
+///
+/// This is Unicode's Default_Ignorable_Code_Point set (DerivedCoreProperties,
+/// Unicode 16: zero-width characters, bidi controls including U+061C, the
+/// BOM, variation selectors, Hangul fillers, the U+E0000 tag block), plus
+/// the line and paragraph separators and the interlinear annotation marks,
+/// which terminals also draw as nothing. Variation selectors can carry any
+/// text inside one visible emoji.
 pub fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{00AD}'                    // soft hyphen
-        | '\u{180E}'                  // Mongolian vowel separator
+        | '\u{034F}'                  // combining grapheme joiner
+        | '\u{061C}'                  // Arabic letter mark (bidi)
+        | '\u{115F}'..='\u{1160}'     // Hangul choseong/jungseong fillers
+        | '\u{17B4}'..='\u{17B5}'     // Khmer inherent vowels
+        | '\u{180B}'..='\u{180F}'     // Mongolian variation selectors, vowel separator
         | '\u{200B}'..='\u{200F}'     // zero-width space/joiners, LRM, RLM
+        | '\u{2028}'..='\u{2029}'     // line and paragraph separators
         | '\u{202A}'..='\u{202E}'     // bidi embeddings and overrides
-        | '\u{2060}'..='\u{2064}'     // word joiner, invisible operators
-        | '\u{2066}'..='\u{2069}'     // bidi isolates
+        | '\u{2060}'..='\u{206F}'     // word joiner, invisible operators, bidi isolates
+        | '\u{3164}'                  // Hangul filler
+        | '\u{FE00}'..='\u{FE0F}'     // variation selectors
         | '\u{FEFF}'                  // BOM / zero-width no-break space
-        | '\u{E0000}'..='\u{E007F}'   // tag characters
+        | '\u{FFA0}'                  // halfwidth Hangul filler
+        | '\u{FFF0}'..='\u{FFFB}'     // unassigned, interlinear annotation marks
+        | '\u{1BCA0}'..='\u{1BCA3}'   // shorthand format controls
+        | '\u{1D173}'..='\u{1D17A}'   // musical symbol format controls
+        | '\u{E0000}'..='\u{E0FFF}'   // tags, variation selectors supplement
     )
 }
 
@@ -376,6 +392,39 @@ mod tests {
     fn invisible_characters_are_stripped() {
         let hidden = "ghp_\u{200B}abc \u{202E}evil\u{202C} \u{E0049}\u{E0067}x\u{FEFF}";
         assert_eq!(strip_invisible(hidden), "ghp_abc evil x");
+        // Each one the security review split a token with (2026-12-27).
+        for c in [
+            '\u{034F}',
+            '\u{061C}',
+            '\u{115F}',
+            '\u{17B4}',
+            '\u{180B}',
+            '\u{2028}',
+            '\u{3164}',
+            '\u{FE0F}',
+            '\u{FFA0}',
+            '\u{FFF9}',
+            '\u{1BCA0}',
+            '\u{1D173}',
+            '\u{E0101}',
+        ] {
+            assert_eq!(
+                strip_invisible(&format!("ab{c}cd")),
+                "abcd",
+                "U+{:04X}",
+                c as u32
+            );
+        }
+        // An emoji with text hidden in variation selectors keeps only the
+        // emoji.
+        let smuggled: String = std::iter::once('😀')
+            .chain(
+                "rm -rf"
+                    .bytes()
+                    .map(|b| char::from_u32(0xE0100 + u32::from(b)).unwrap()),
+            )
+            .collect();
+        assert_eq!(strip_invisible(&smuggled), "😀");
         assert!(matches!(
             strip_invisible("plain ñ 😀"),
             std::borrow::Cow::Borrowed(_)

@@ -544,7 +544,10 @@ pub fn create_session_dir(
         .mode(PRIVATE_DIR_MODE)
         .create(sessions_dir)
         .with_context(|| format!("creating {}", sessions_dir.display()))?;
-    let safe_title = Redactor::new(Scope::Secrets).redact(title).text;
+    // Invisible characters first: one inside a token would split it past
+    // the rules, and the slug would keep both halves.
+    let visible = crate::report::clean::strip_invisible(title);
+    let safe_title = Redactor::new(Scope::Secrets).redact(&visible).text;
     let base = format!("{}-{}", local_start.format(ID_FORMAT)?, slug(&safe_title));
     // Two sessions started in the same second with the same title get -2, -3…
     for n in 1..=100 {
@@ -1019,6 +1022,11 @@ mod tests {
         assert!(a.path.ends_with(&a.id));
         let b = create_session_dir(dir.path(), &title, start).unwrap();
         assert_eq!(b.id, format!("{}-2", a.id));
+        // An invisible character inside the token doesn't split it past
+        // the rules (the slug would keep both halves).
+        let split = format!("deploy with {}\u{200B}{} now", &token[..16], &token[16..]);
+        let e = create_session_dir(dir.path(), &split, start).unwrap();
+        assert_eq!(e.id, format!("{}-3", a.id));
         // Only secrets are redacted: emails and hosts in a title stay.
         let c = create_session_dir(dir.path(), "mail user@example.com", start).unwrap();
         assert_eq!(c.id, "20261019-090507-mail-user-example-com");

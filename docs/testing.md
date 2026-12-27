@@ -318,7 +318,8 @@ result, a truncated last line, an empty and a corrupt file.
 | `agent::tests::*` (3) | unit | agents detected from `AI_AGENT`, `CLAUDECODE`, `GEMINI_CLI`, `CODEX_SANDBOX`; labels tidied and capped |
 | `report::template::tests::notes_and_files_from_an_agent_are_marked_ai`, `report::llm::tests::notes_and_files_from_an_agent_say_so` | unit | an agent's note and attachment are marked AI in the report, `show` and the prompt |
 | `tests/record.rs`: `notes_and_attachments_are_logged_in_order_with_the_commands`, `notes_can_be_added_after_the_session_ends` (extended) | end to end | `CLAUDECODE=1 bbx note` live and `AI_AGENT=… bbx attach --session` store `by`; the harness removes agent variables |
-| `report::clean::tests::invisible_characters_are_stripped` | unit | zero-width, bidi and tag characters removed |
+| `report::clean::tests::invisible_characters_are_stripped` | unit | Unicode's default-ignorable characters removed, each one the security review split a token with, text hidden in variation selectors |
+| `report::template::tests::a_token_split_by_an_invisible_character_is_redacted` | unit | a redacted `report.md` sees through an invisible character inside a token |
 | `context::share::tests::*` (3) | unit | a share lasts its days, is `0600`, can be removed; an unreadable one is no share; only a person at a terminal may share |
 | `context::tests::*` (9) | unit | framing and preamble, redaction, no diffs, closing tags escaped, invisible characters can't split a secret, the budget keeps failures, `--failures`/`--last`, `--cmd` with head and tail, picking the live session |
 | `cli::tests::context_options_parse_and_clash_where_they_should`, `help_texts` (3 new snapshots) | unit | options and their limits; help of `context`, `share`, `unshare`, `start --share` |

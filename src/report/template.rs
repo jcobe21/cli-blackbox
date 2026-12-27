@@ -1391,6 +1391,25 @@ mod tests {
         insta::assert_snapshot!(md);
     }
 
+    /// An invisible character inside a token doesn't split it past the
+    /// rules, and doesn't reach the report.
+    #[test]
+    fn a_token_split_by_an_invisible_character_is_redacted() {
+        let p = planted();
+        let split = format!("{}\u{FE0F}{}", &p.github[..14], &p.github[14..]);
+        let mut session = leaky(&p);
+        session.meta.title = format!("deploy {split}");
+        session.entries.push(Entry::Note {
+            at: Timestamp::from_datetime(datetime!(2026-10-16 18:10:00 UTC)),
+            text: format!("token was {split}"),
+            by: None,
+        });
+        crate::report::redact(&mut session, Redactor::default());
+        let md = render(&session, UtcOffset::UTC);
+        assert!(!md.contains(&p.github[14..]), "{md}");
+        assert!(!md.contains('\u{FE0F}'), "{md}");
+    }
+
     #[test]
     fn report_says_when_it_is_not_redacted() {
         let p = planted();
