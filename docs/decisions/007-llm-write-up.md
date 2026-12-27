@@ -87,6 +87,13 @@ Then, biggest first within each step:
 Notes and attachments are always kept. A notice before the session tells the
 model what was shortened or left out, and not to guess at it.
 
+A run of dropped commands costs one line, whatever its length. Since the step
+that makes the prompt fit can free far more room than was needed, the room
+left is then given back in the reverse order (failures' output first) while
+it fits (2026-12-27; before, each dropped command was counted as 80
+characters, and long sessions lost their failures' output with most of the
+budget unused).
+
 ## Consequences
 
 - New dependency `ureq` (added on 2026-11-26, in place of the proposed `reqwest`). No change to the

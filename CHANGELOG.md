@@ -27,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name, so an agent's note never reads as yours. It is a label for honest
   agents, not proof: an agent can unset the variables.
 
+### Fixed
+
+- `bbx report --llm`: trimming a long session to the size limit no longer
+  leaves out the failures' output while most of the room is unused. Each
+  dropped command was counted as 80 characters, though a run of them takes one
+  line, so a 114-command session trimmed to 12 000 characters came out at
+  2 800. Now a run counts once, and the room left after trimming is given back,
+  failures first (ADR 007).
+
 ### Security
 
 - New session folders are private (`0700`), and the raw files in them

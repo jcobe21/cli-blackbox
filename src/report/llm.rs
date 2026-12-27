@@ -53,12 +53,13 @@ const DIFF_LINES_SHORT: usize = 20;
 /// A shortened output keeps its first problem lines and its last lines.
 const SHORT_PROBLEMS: usize = 5;
 const SHORT_TAIL: usize = 10;
-/// Room kept for the "bbx left things out" notice, so adding it can't push
-/// the prompt over the budget.
-const NOTICE_RESERVE: usize = 900;
-/// What one dropped command costs at most in the prompt: its share of an
-/// `[… N commands omitted …]` line.
-const DROPPED_CHARS: usize = 80;
+/// What one `[… N commands omitted … #a–#b …]` line costs at most (six-digit
+/// numbers). A run of dropped commands shares one such line, so the budget
+/// counts it once per run, not once per command.
+const RUN_CHARS: usize = 72;
+/// How many times [`frame_session`] fits the session again when the notice
+/// about what was left out doesn't fit next to it.
+const FIT_ROUNDS: usize = 4;
 /// Command numbers listed by name in the notice before saying "and N more".
 const NOTICE_NUMBERS: usize = 30;
 
@@ -530,6 +531,17 @@ enum Level {
     Dropped,
 }
 
+impl Level {
+    /// One level more detail.
+    fn up(self) -> Level {
+        match self {
+            Level::Full | Level::Short => Level::Full,
+            Level::Omitted => Level::Short,
+            Level::Dropped => Level::Omitted,
+        }
+    }
+}
+
 /// One command, with its sanitized text and how much of it is sent.
 #[derive(Debug)]
 struct Block {
@@ -550,10 +562,12 @@ struct Block {
 }
 
 impl Block {
+    /// A dropped command costs nothing itself: its run's line is counted by
+    /// [`size`].
     fn set_level(&mut self, level: Level) {
         self.level = level;
         self.len = match level {
-            Level::Dropped => DROPPED_CHARS,
+            Level::Dropped => 0,
             _ => self.render().chars().count(),
         };
     }
@@ -711,46 +725,36 @@ pub(crate) fn frame_session(
     let mut items = items(session, frame.local, sanitize);
 
     let wrap = |notice: &str, body: &str| format!("{notice}<{tag}>\n{body}\n</{tag}>\n");
-    let fixed = header.chars().count() + wrap("", "").chars().count() + NOTICE_RESERVE;
-    fit(&mut items, frame.max_chars.saturating_sub(fixed));
+    let fixed = header.chars().count() + wrap("", "").chars().count();
 
-    let mut body = header;
-    let mut dropped: Vec<usize> = Vec::new();
-    for item in &items {
-        match item {
-            Item::Command(b) if b.level == Level::Dropped => dropped.push(b.number),
-            other => {
-                flush_dropped(&mut body, &mut dropped);
-                match other {
-                    Item::Command(b) => body.push_str(&b.render()),
-                    Item::Other(text) => body.push_str(text),
+    // The notice says what was left out, so its length is only known after
+    // fitting: fit, and if the notice then doesn't fit, fit again in that
+    // much less room.
+    let mut notice_room = 0;
+    let (mut body, mut trims) = (String::new(), Trims::default());
+    let mut text = String::new();
+    for round in 0..FIT_ROUNDS {
+        if round > 0 {
+            for item in &mut items {
+                if let Item::Command(b) = item {
+                    b.set_level(Level::Full);
                 }
             }
         }
+        let budget = frame.max_chars.saturating_sub(fixed + notice_room);
+        fit(&mut items, budget);
+        refill(&mut items, budget);
+        // Session text can't end the block early.
+        body = escape_closing_tag(&layout(&header, &items), tag);
+        trims = Trims::of(&items);
+        let notice = trims.notice(frame.limit);
+        text = wrap(&notice, &body);
+        let over = text.chars().count().saturating_sub(frame.max_chars);
+        if over == 0 {
+            break;
+        }
+        notice_room = (notice_room + over).max(notice.chars().count());
     }
-    flush_dropped(&mut body, &mut dropped);
-    // Session text can't end the block early.
-    let body = escape_closing_tag(&body, tag);
-
-    let blocks = || {
-        items.iter().filter_map(|i| match i {
-            Item::Command(b) => Some(b),
-            Item::Other(_) => None,
-        })
-    };
-    let numbers = |level| -> Vec<usize> {
-        blocks()
-            .filter(|b| b.level == level)
-            .map(|b| b.number)
-            .collect()
-    };
-    let trims = Trims {
-        shortened: numbers(Level::Short),
-        omitted: numbers(Level::Omitted),
-        dropped: numbers(Level::Dropped).len(),
-        cut: false,
-    };
-    let mut text = wrap(&trims.notice(frame.limit), &body);
     let mut trimmed = !trims.is_empty();
     if text.chars().count() > frame.max_chars {
         // Last resort: even failures alone don't fit. Cut the end off.
@@ -767,6 +771,27 @@ pub(crate) fn frame_session(
         trimmed = true;
     }
     Framed { text, trimmed }
+}
+
+/// The header and the items at their current levels, each run of dropped
+/// commands as one line.
+fn layout(header: &str, items: &[Item]) -> String {
+    let mut body = header.to_string();
+    let mut dropped: Vec<usize> = Vec::new();
+    for item in items {
+        match item {
+            Item::Command(b) if b.level == Level::Dropped => dropped.push(b.number),
+            other => {
+                flush_dropped(&mut body, &mut dropped);
+                match other {
+                    Item::Command(b) => body.push_str(&b.render()),
+                    Item::Other(text) => body.push_str(text),
+                }
+            }
+        }
+    }
+    flush_dropped(&mut body, &mut dropped);
+    body
 }
 
 fn flush_dropped(body: &mut String, dropped: &mut Vec<usize>) {
@@ -795,6 +820,24 @@ struct Trims {
 }
 
 impl Trims {
+    fn of(items: &[Item]) -> Trims {
+        let numbers = |level| -> Vec<usize> {
+            items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Command(b) if b.level == level => Some(b.number),
+                    _ => None,
+                })
+                .collect()
+        };
+        Trims {
+            shortened: numbers(Level::Short),
+            omitted: numbers(Level::Omitted),
+            dropped: numbers(Level::Dropped).len(),
+            cut: false,
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.shortened.is_empty() && self.omitted.is_empty() && self.dropped == 0 && !self.cut
     }
@@ -866,9 +909,9 @@ const FIT_STEPS: [(Level, u8); 8] = [
 ];
 
 /// Moves commands down [`Level`]s, in [`FIT_STEPS`] order and the biggest
-/// command first, until the items fit in `budget` characters.
+/// command first, until the items fit in `budget` characters ([`size`]).
 fn fit(items: &mut [Item], budget: usize) {
-    let mut total: usize = items.iter().map(Item::len).sum();
+    let mut total = size(items);
     for (level, tier) in FIT_STEPS {
         let mut order: Vec<(usize, usize, usize)> = items
             .iter()
@@ -883,19 +926,97 @@ fn fit(items: &mut [Item], budget: usize) {
             if total <= budget {
                 return;
             }
-            let Item::Command(block) = &mut items[i] else {
-                continue;
-            };
-            let (before_level, before_len) = (block.level, block.len);
-            block.set_level(level);
-            if block.len >= before_len {
-                // Short output: this step doesn't save anything.
-                block.set_level(before_level);
+            let before = level_of(items, i);
+            let after = relevel(items, i, level, total);
+            // A command dropped on its own can cost more than it saves (its
+            // run's line); keep it when a neighbour may join its run.
+            let joins = level == Level::Dropped
+                && (droppable(items, i.wrapping_sub(1)) || droppable(items, i + 1));
+            if after < total || joins {
+                total = after;
             } else {
-                total = total - before_len + block.len;
+                // Short output: this step doesn't save anything.
+                total = relevel(items, i, before, after);
             }
         }
     }
+}
+
+/// Gives back detail while it fits in `budget`, in the reverse of
+/// [`FIT_STEPS`]: [`fit`] stops at the step that makes the items fit, and
+/// that step can save much more than was needed (dropping a run of commands
+/// frees all of it), so failures get their output back first.
+fn refill(items: &mut [Item], budget: usize) {
+    let mut total = size(items);
+    for &(level, tier) in FIT_STEPS.iter().rev() {
+        for i in 0..items.len() {
+            match &items[i] {
+                Item::Command(b) if b.tier == tier && b.level == level => {}
+                _ => continue,
+            }
+            let mut up = level.up();
+            if up == Level::Short {
+                // A short output shortened is the same: send it whole.
+                let short = relevel(items, i, Level::Short, total);
+                let full = relevel(items, i, Level::Full, short);
+                total = relevel(items, i, level, full);
+                if full <= short {
+                    up = Level::Full;
+                }
+            }
+            let after = relevel(items, i, up, total);
+            if after <= budget {
+                total = after;
+            } else {
+                total = relevel(items, i, level, after);
+            }
+        }
+    }
+}
+
+/// Characters the items take when laid out: every item at its level, and
+/// one line per run of dropped commands (at most [`RUN_CHARS`]).
+fn size(items: &[Item]) -> usize {
+    let lens: usize = items.iter().map(Item::len).sum();
+    let runs = (0..items.len()).filter(|&j| run_starts(items, j)).count();
+    lens + runs * RUN_CHARS
+}
+
+/// Sets command `i` to `level` and returns what [`size`] goes from `total`
+/// to. Only the runs starting at `i` and `i + 1` can change.
+fn relevel(items: &mut [Item], i: usize, level: Level, total: usize) -> usize {
+    let runs = |items: &[Item]| [i, i + 1].iter().filter(|&&j| run_starts(items, j)).count();
+    let runs_before = runs(items);
+    let Some(Item::Command(block)) = items.get_mut(i) else {
+        return total;
+    };
+    let len_before = block.len;
+    block.set_level(level);
+    let len_after = block.len;
+    let runs_after = runs(items);
+    (total + len_after + runs_after * RUN_CHARS)
+        .saturating_sub(len_before + runs_before * RUN_CHARS)
+}
+
+fn level_of(items: &[Item], i: usize) -> Level {
+    match items.get(i) {
+        Some(Item::Command(b)) => b.level,
+        _ => Level::Full,
+    }
+}
+
+fn dropped(items: &[Item], j: usize) -> bool {
+    matches!(items.get(j), Some(Item::Command(b)) if b.level == Level::Dropped)
+}
+
+/// A command a later step may still drop (failures are never dropped).
+fn droppable(items: &[Item], j: usize) -> bool {
+    matches!(items.get(j), Some(Item::Command(b)) if b.tier < 3 && b.level != Level::Dropped)
+}
+
+/// Item `j` is a dropped command right after one that isn't.
+fn run_starts(items: &[Item], j: usize) -> bool {
+    dropped(items, j) && (j == 0 || !dropped(items, j - 1))
 }
 
 fn session_header(
@@ -1506,21 +1627,25 @@ mod tests {
         assert!(built.prompt.chars() <= 7_000, "{}", built.prompt.chars());
         let user = &built.prompt.user;
         assert!(
-            user.contains("commands omitted to fit the size limit: #1–#"),
+            user.contains("commands omitted to fit the size limit: #"),
             "{user}"
         );
         assert!(user.contains("were left out of the timeline"));
         assert!(user.contains("\n#15 · "));
         assert!(user.contains("fatal: the root cause is here"));
 
-        // Then the failure's output, but the failure stays.
+        // Then the failure's output, but the failure stays; room the
+        // failure's output can't use goes to the lines of commands near it.
         let built = build_prompt(&session, offset(), 4_000, &keep);
         assert!(built.prompt.chars() <= 4_000, "{}", built.prompt.chars());
         let user = &built.prompt.user;
-        assert!(
-            user.contains("the output of #15 was left out; 29 commands"),
-            "{user}"
-        );
+        let notice = user.lines().next().unwrap_or_default();
+        let left_out = notice
+            .split("; ")
+            .find(|part| part.ends_with("was left out"))
+            .unwrap_or_default();
+        assert!(left_out.contains("#15"), "{user}");
+        assert!(notice.contains("commands that didn't fail were left out"));
         assert!(
             user.contains("\n#15 · ") && !user.contains("cut off"),
             "{user}"
@@ -1538,6 +1663,79 @@ mod tests {
             .prompt
             .user
             .ends_with("cut off to fit the size limit …]\n\n</session>\n"));
+    }
+
+    /// 114 short commands and two failures with a traceback each, like a
+    /// long troubleshooting session.
+    fn long_session() -> Session {
+        let mut entries = Vec::new();
+        for n in 1..=114 {
+            let mut c = command(
+                n,
+                &format!("ls -la build/step{n}"),
+                n as i64,
+                Some(n as i64),
+                0,
+            );
+            let mut lines: Vec<String> = (1..=4).map(|i| format!("file{n}-{i}.o")).collect();
+            if n == 2 || n == 100 {
+                c.exit_code = Some(1);
+                lines = (1..=12)
+                    .map(|i| format!("  File \"app.py\", line {i}, in step{i}"))
+                    .collect();
+                lines.push(format!("KeyError: 'database' (failure #{n})"));
+            }
+            c.output = CleanOutput {
+                lines,
+                full_screen: false,
+            };
+            entries.push(Entry::Command(c));
+        }
+        session(entries, Vec::new())
+    }
+
+    /// Dropping a run of quiet commands frees far more room than was
+    /// needed; it goes back, and failures never lose their error while room
+    /// is left (the bug: 12 000 characters asked, 2 800 used, tracebacks
+    /// gone).
+    #[test]
+    fn a_long_session_keeps_its_errors_and_uses_its_budget() {
+        let session = long_session();
+        for max_chars in [2_000, 3_000, 4_000, 6_000, 8_000, 12_000] {
+            let framed = frame_session(
+                &session,
+                &Frame {
+                    local: offset(),
+                    max_chars,
+                    limit: max_chars,
+                    tag: "data",
+                    live: false,
+                },
+                &keep,
+            );
+            let used = framed.text.chars().count();
+            assert!(used <= max_chars, "{max_chars}: {used}");
+            assert!(used * 10 >= max_chars * 8, "{max_chars}: only {used} used");
+            if max_chars >= 3_000 {
+                for n in [2, 100] {
+                    let error = format!("KeyError: 'database' (failure #{n})");
+                    assert!(framed.text.contains(&error), "{max_chars}: {}", framed.text);
+                }
+            }
+            assert!(
+                !framed.text.contains("cut off"),
+                "{max_chars}: {}",
+                framed.text
+            );
+        }
+    }
+
+    #[test]
+    fn a_dropped_run_line_fits_its_reserve() {
+        let mut body = String::new();
+        let mut run: Vec<usize> = vec![100_000, 999_999];
+        flush_dropped(&mut body, &mut run);
+        assert!(body.chars().count() <= RUN_CHARS, "{body:?}");
     }
 
     #[test]
