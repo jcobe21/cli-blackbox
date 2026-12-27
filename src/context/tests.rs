@@ -391,3 +391,30 @@ fn only_plain_session_ids_reach_the_agent() {
         assert!(!is_plain_id(id), "{id:?}");
     }
 }
+
+/// Inside the session it reads, `bbx context` is the last command, still
+/// running; it is left out. A finished last command, or an unfinished one
+/// before a note, is not touched.
+#[test]
+fn bbx_context_leaves_out_its_own_running_command() {
+    let mut s = session(vec![
+        Entry::Command(command(1, "make", Some(2), &["error"])),
+        Entry::Command(command(2, "bbx context", None, &[])),
+    ]);
+    drop_own_command(&mut s);
+    assert_eq!(s.entries.len(), 1);
+    drop_own_command(&mut s);
+    assert_eq!(s.entries.len(), 1, "a finished command stays");
+
+    let mut s = session(vec![
+        Entry::Command(command(1, "tail -f log", None, &[])),
+        Entry::Note {
+            at: at(20),
+            text: "n".into(),
+            by: None,
+        },
+    ]);
+    drop_own_command(&mut s);
+    assert_eq!(s.entries.len(), 1, "only the last command, notes kept");
+    assert!(matches!(s.entries[0], Entry::Note { .. }));
+}

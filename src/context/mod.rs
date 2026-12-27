@@ -150,6 +150,9 @@ pub fn run(options: &Options) -> Result<()> {
         }
     }
     report::escape_controls(&mut session);
+    if picked.live && inside.as_deref() == Some(id.as_str()) {
+        drop_own_command(&mut session);
+    }
     let mut tag_bytes = [0u8; 4];
     crate::sys::random_bytes(&mut tag_bytes).context("reading random bytes")?;
     let tag = format!(
@@ -191,6 +194,21 @@ pub fn run(options: &Options) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// Run inside the session it reads, `bbx context` is that session's last
+/// command, still running: shown, it would read as a command that never
+/// finished. It is left out.
+fn drop_own_command(session: &mut Session) {
+    let last = session
+        .entries
+        .iter()
+        .rposition(|e| matches!(e, Entry::Command(_)));
+    if let Some(i) = last {
+        if matches!(&session.entries[i], Entry::Command(c) if !c.finished()) {
+            session.entries.remove(i);
+        }
+    }
 }
 
 /// Made only of what bbx puts in a session id (a date, a slug, `-2`), so it
