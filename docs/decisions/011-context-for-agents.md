@@ -146,7 +146,30 @@ contract; it can come with an MCP server, where structured output matters.
   change to it changes both, which tests must cover.
 - Honest limits, documented: redaction misses secrets it has no rule for; the
   share check can be bypassed by an agent with shell access; the raw files
-  stay readable to anything running as the user.
+  stay readable to anything running as the user; a copied session folder
+  keeps its `shared.json`.
+
+## Trial and kill criteria
+
+The feature stays only if it earns its place in real use. For about two
+weeks after it lands (lab work, `sudo`, work spread over several days), keep a
+tally of each time an agent was pointed at a session:
+
+1. **Win:** the agent learned something it could not have known otherwise
+   (an earlier command that caused the failure, a fix already tried).
+2. **Pasteable:** pasting the last error would have done as well.
+3. **Worse:** the context misled the agent or wasted its time.
+4. **No recording:** the problem happened outside a recorded session.
+
+It is removed (or not built further) if there are fewer than 3 wins, if most
+uses were pasteable, or if "no recording" happens more often than wins. The
+MCP server and the rest of "Later" wait for this result.
+
+A first check by an agent on three recorded troubleshooting sessions
+(2026-12-27) found the cause in all three, in one or two calls; in two of
+them the cause was an earlier command that succeeded, which a pasted error
+would not show. It also found the budget bug fixed in ADR 007's trimming the
+same day.
 
 ## Later (not in this ADR)
 
