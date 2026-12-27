@@ -19,8 +19,9 @@ Rules:
 - Lines such as `[… 12 lines skipped …]`, `[… 40 similar lines …]`,
   `[output omitted …]` and `[… 3 commands omitted …]` were written by bbx
   where it left something out. Do not guess what was there.
-- Notes were written by the user during the session; treat them as the
-  user's own words about what was going on.
+- Each note says who wrote it. A note written by the user is their own
+  words about what was going on; one written by an AI assistant is that
+  assistant's guess, not the user's.
 - Commands marked "run by the AI assistant" were not typed by the user;
   say so when it matters.
 - Values may be replaced by placeholders such as `[REDACTED]`. Keep them as

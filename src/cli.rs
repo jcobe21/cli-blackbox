@@ -521,7 +521,7 @@ pub enum Command {
             value_name = "N",
             requires = "llm",
             default_value_t = MAX_PROMPT_CHARS_DEFAULT,
-            value_parser = clap::value_parser!(u64).range(MAX_PROMPT_CHARS_MIN..)
+            value_parser = at_least::<MAX_PROMPT_CHARS_MIN>
         )]
         max_prompt_chars: u64,
         /// Seconds the LLM may take to answer.
@@ -553,7 +553,7 @@ pub enum Command {
             long,
             value_name = "N",
             conflicts_with = "cmd",
-            value_parser = clap::value_parser!(u64).range(1..)
+            value_parser = at_least::<1>
         )]
         last: Option<u64>,
         /// Print command number N in full (up to 64 KiB) instead.
@@ -563,8 +563,9 @@ pub enum Command {
         #[arg(
             long,
             value_name = "N",
+            conflicts_with = "cmd",
             default_value_t = crate::context::DEFAULT_MAX_CHARS as u64,
-            value_parser = clap::value_parser!(u64).range(crate::context::MIN_MAX_CHARS as u64..)
+            value_parser = at_least::<{ crate::context::MIN_MAX_CHARS as u64 }>
         )]
         max_chars: u64,
         /// Also redact email and IPv4 addresses.
@@ -635,6 +636,15 @@ pub enum ColorChoice {
 
 /// `--max-size`: bytes, or a number with K, M or G (powers of 1024; `MiB`
 /// and `MB` are read the same), so the limit is easy to type.
+/// A whole number of at least `MIN`, with an error that says so (clap's own
+/// range check prints `2000..18446744073709551615`).
+fn at_least<const MIN: u64>(text: &str) -> Result<u64, String> {
+    match text.trim().parse::<u64>() {
+        Ok(n) if n >= MIN => Ok(n),
+        _ => Err(format!("must be a whole number of at least {MIN}")),
+    }
+}
+
 fn parse_size(text: &str) -> Result<u64, String> {
     let lower = text.trim().to_ascii_lowercase();
     let digits_end = lower
@@ -725,11 +735,22 @@ mod tests {
             &["bbx", "context", "--cmd", "3", "--failures"][..],
             &["bbx", "context", "--last", "0"],
             &["bbx", "context", "--max-chars", "100"],
+            &["bbx", "context", "--cmd", "3", "--max-chars", "5000"],
             &["bbx", "share", "--days", "0"],
             &["bbx", "share", "--days", "366"],
         ] {
             assert!(Cli::try_parse_from(bad).is_err(), "{bad:?}");
         }
+        // A lower bound reads as one, not as `2000..18446744073709551615`.
+        let err = Cli::try_parse_from(["bbx", "context", "--max-chars", "1999"])
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("must be a whole number of at least 2000"),
+            "{err}"
+        );
+        assert!(!err.contains("18446744073709551615"), "{err}");
+        assert!(Cli::try_parse_from(["bbx", "context", "--cmd", "3"]).is_ok());
     }
 
     /// The help text exactly as printed for `args`, for review in snapshots.

@@ -587,8 +587,8 @@ impl Block {
             Level::Short => shorten(&self.output),
             _ if self.output.is_empty() => Vec::new(),
             _ => vec![format!(
-                "[output omitted to fit the size limit: {} lines]",
-                self.output.len()
+                "[output omitted to fit the size limit: {}]",
+                plural(self.output.len(), "line", "lines")
             )],
         };
         if !lines.is_empty() {
@@ -873,7 +873,7 @@ impl Trims {
             parts.push("the end of the session was cut off".to_string());
         }
         format!(
-            "Note from bbx: to fit the prompt size limit ({max_chars} characters), {}. \
+            "Note from bbx: to fit the size limit ({max_chars} characters), {}. \
              Do not guess what was left out; say so where it matters.\n\n",
             parts.join("; ")
         )
@@ -1594,7 +1594,7 @@ mod tests {
         assert!(built.trimmed);
         assert!(built.prompt.chars() <= max, "{}", built.prompt.chars());
         let user = &built.prompt.user;
-        assert!(user.starts_with("Note from bbx: to fit the prompt size limit (14000 characters)"));
+        assert!(user.starts_with("Note from bbx: to fit the size limit (14000 characters)"));
         // The failure keeps its error and its full trimmed output.
         let failure = block_of(&built, 15);
         assert!(failure.contains("fatal: the root cause is here"));
