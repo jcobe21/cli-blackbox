@@ -42,8 +42,8 @@ Two rules that keep the end-to-end tests reliable:
 
 ## Count
 
-**2026-12-27, after the security fixes and `bbx context` / `bbx share` (ADR 011): 373 tests**
-(296 unit, 39 CLI, 38 end-to-end), none ignored. Run the end-to-end tests with a
+**2026-12-27, after `bbx context` / `bbx share` (ADR 011) and the fixes from
+checking it: 384 tests** (306 unit, 39 CLI, 39 end-to-end), none ignored. Run the end-to-end tests with a
 real `TERM` (not `dumb`): zsh hides `RPROMPT` on a dumb terminal, and
 `zsh_keeps_the_users_hooks_and_prompt` checks it.
 
@@ -315,15 +315,26 @@ result, a truncated last line, an empty and a corrupt file.
 | `store::tests::session_folders_and_raw_files_are_private`, `an_existing_data_folder_keeps_its_mode` | unit | new session folders `0700`, `events.jsonl` and `meta.json` `0600`; a data folder that exists keeps its mode |
 | `report::llm::tests::closing_tags_are_escaped_in_any_letter_case` | unit | `</SESSION>`, `</Session >` can't close the prompt's block |
 | `recorder::hooks::tests::the_nonce_is_not_in_any_path_or_argument` | unit | the marker nonce is in no startup file name, argument or `ZDOTDIR` |
-| `agent::tests::*` (3) | unit | agents detected from `AI_AGENT`, `CLAUDECODE`, `GEMINI_CLI`, `CODEX_SANDBOX`; labels tidied and capped |
+| `agent::tests::*` (4) | unit | agents detected from `AI_AGENT`, `CLAUDECODE`, `GEMINI_CLI`, `CODEX_SANDBOX`; an `AI_AGENT` with nothing usable still counts; labels tidied and capped, and cleaned again when shown |
 | `report::template::tests::notes_and_files_from_an_agent_are_marked_ai`, `report::llm::tests::notes_and_files_from_an_agent_say_so` | unit | an agent's note and attachment are marked AI in the report, `show` and the prompt |
 | `tests/record.rs`: `notes_and_attachments_are_logged_in_order_with_the_commands`, `notes_can_be_added_after_the_session_ends` (extended) | end to end | `CLAUDECODE=1 bbx note` live and `AI_AGENT=… bbx attach --session` store `by`; the harness removes agent variables |
 | `report::clean::tests::invisible_characters_are_stripped` | unit | Unicode's default-ignorable characters removed, each one the security review split a token with, text hidden in variation selectors |
 | `report::template::tests::a_token_split_by_an_invisible_character_is_redacted` | unit | a redacted `report.md` sees through an invisible character inside a token |
-| `context::share::tests::*` (3) | unit | a share lasts its days, is `0600`, can be removed; an unreadable one is no share; only a person at a terminal may share |
-| `context::tests::*` (9) | unit | framing and preamble, redaction, no diffs, closing tags escaped, invisible characters can't split a secret, the budget keeps failures, `--failures`/`--last`, `--cmd` with head and tail, picking the live session |
-| `cli::tests::context_options_parse_and_clash_where_they_should`, `help_texts` (3 new snapshots) | unit | options and their limits; help of `context`, `share`, `unshare`, `start --share` |
+| `context::share::tests::*` (4) | unit | a share lasts its days, is `0600`, can be removed; an unreadable one is no share, nor a symlink, pipe, folder, huge file, one made in the future or longer than 365 days; only a person at a terminal may share |
+| `context::tests::*` (11) | unit | framing and preamble, redaction, no diffs, closing tags escaped, invisible characters can't split a secret, the budget keeps failures, `--failures`/`--last`, `--cmd` with head and tail, picking the live session (a finished `BBX_SESSION_ID` is ignored), only plain session ids, its own running command left out |
+| `cli::tests::context_options_parse_and_clash_where_they_should`, `help_texts` (3 new snapshots) | unit | options and their limits, said as "at least N"; `--cmd` refuses `--max-chars`; help of `context`, `share`, `unshare`, `start --share` |
+| `report::llm::tests::a_long_session_keeps_its_errors_and_uses_its_budget`, `a_dropped_run_line_fits_its_reserve` | unit | 114 commands at 2 000–12 000 characters: at least 80% of the budget used, both tracebacks kept from 3 000 on; a run of dropped commands costs one line |
+| `report::tests::a_live_session_is_not_called_crashed` | unit | no "didn't finish normally" or "cut off" warning while the recorder holds the lock |
+| `store::tests::secrets_in_the_title_stay_out_of_the_session_id` (extended) | unit | a token split by an invisible character stays out of the id |
+| `annotate::tests::an_attached_copy_is_private`, `report::tests::the_temporary_report_never_follows_a_symlink` (extended) | unit | attached copies `0600` (read-only stays read-only), `attachments/` `0700`, `report.md` `0600` |
+| `view::tests::list_shows_until_when_a_session_is_shared` | unit | `bbx list` shows SHARED UNTIL only once a session is shared |
+| `tests/record.rs`: `the_startup_file_is_gone_once_the_shell_has_read_it`; `track_files_records_changes_and_diffs_that_replay` (extended) | end to end | no file holds the marker nonce while recording (bash, zsh); `diffs/` is `0700` |
 | `tests/record.rs`: `agents_read_shared_sessions_with_context`, `start_share_shares_from_the_first_command` | end to end | refused until shared; `share` refused without a terminal and in an agent's shell; another terminal reads the live session, redacted; `--cmd`; `last --failures` after the end; `unshare` |
+
+Checked by four agents on 2026-12-27 against the real binary (hands-on use,
+security attacks, an agent diagnosing three recorded sessions with
+`bbx context` only, and the test suite with a code review). What they found
+is fixed in the commits after `feat(context)`, each with a test above.
 
 By hand on 2026-12-27: a session recorded through a Python pseudo-terminal with
 `bbx start --share`, a GitHub token, a failure and a note from
