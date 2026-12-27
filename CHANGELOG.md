@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Notes and attachments say who added them. When `bbx note` or `bbx attach`
+  is run by an AI agent (detected from `AI_AGENT`, `CLAUDECODE`, `GEMINI_CLI`
+  or `CODEX_SANDBOX`), the event gets an optional `by` field (`claude-code`),
+  and `bbx show`, the report and the LLM prompt mark it **AI** with the agent's
+  name, so an agent's note never reads as yours. It is a label for honest
+  agents, not proof: an agent can unset the variables.
+
 ### Security
 
 - New session folders are private (`0700`), and the raw files in them

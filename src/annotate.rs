@@ -51,12 +51,13 @@ pub fn note(words: &[String], session: Option<&str>) -> Result<()> {
         words.join(" ")
     };
     let text = check_note(&text)?;
+    let by = crate::agent::detect();
     match target {
         Target::Live(socket) => {
-            send(&socket, &Request::Note { text }, NOTE_TIMEOUT)?;
+            send(&socket, &Request::Note { text, by }, NOTE_TIMEOUT)?;
         }
         Target::Finished(session) => {
-            append_after(&session, EventKind::Note { text })?;
+            append_after(&session, EventKind::Note { text, by })?;
             say!("bbx: note added to session {}", session.id);
         }
     }
@@ -73,17 +74,19 @@ pub fn attach(path: &Path, force: bool, max_size: u64, session: Option<&str>) ->
     // The recorder checks again when it copies; checking here first gives
     // the common mistakes an answer without bothering it.
     check_source(&source, force, max_size)?;
+    let by = crate::agent::detect();
     match target {
         Target::Live(socket) => {
             let request = Request::Attach {
                 path: source,
                 force,
                 max_size,
+                by,
             };
             send(&socket, &request, ATTACH_TIMEOUT)?;
         }
         Target::Finished(session) => {
-            let (kind, copy) = store_attachment(&session.path, &source, force, max_size)?;
+            let (kind, copy) = store_attachment(&session.path, &source, force, max_size, by)?;
             let stored_as = match &kind {
                 EventKind::Attachment { stored_as, .. } => stored_as.clone(),
                 _ => String::new(),
@@ -210,9 +213,10 @@ pub fn check_note(text: &str) -> Result<String> {
 /// write and, for an attachment, the copy to remove if that write fails.
 pub fn prepare(request: Request, session_dir: &Path) -> Result<(EventKind, Option<PathBuf>)> {
     match request {
-        Request::Note { text } => Ok((
+        Request::Note { text, by } => Ok((
             EventKind::Note {
                 text: check_note(&text)?,
+                by: by.as_deref().and_then(crate::agent::clean_label),
             },
             None,
         )),
@@ -220,6 +224,7 @@ pub fn prepare(request: Request, session_dir: &Path) -> Result<(EventKind, Optio
             path,
             force,
             max_size,
+            by,
         } => {
             if !path.is_absolute() {
                 bail!(
@@ -227,7 +232,8 @@ pub fn prepare(request: Request, session_dir: &Path) -> Result<(EventKind, Optio
                     path.display()
                 );
             }
-            let (kind, copy) = store_attachment(session_dir, &path, force, max_size)?;
+            let by = by.as_deref().and_then(crate::agent::clean_label);
+            let (kind, copy) = store_attachment(session_dir, &path, force, max_size, by)?;
             Ok((kind, Some(copy)))
         }
     }
@@ -279,12 +285,13 @@ fn check_source(source: &Path, force: bool, max_size: u64) -> Result<u64> {
 /// Copies `source` into `<session>/attachments/` under a safe, unused name
 /// and returns its `attachment` event and the copy's path. The copy keeps
 /// the source's read/write permissions, so a file only you could read
-/// stays that way.
+/// stays that way. `by` is the AI agent that asked for it, if any.
 pub fn store_attachment(
     session_dir: &Path,
     source: &Path,
     force: bool,
     max_size: u64,
+    by: Option<String>,
 ) -> Result<(EventKind, PathBuf)> {
     check_source(source, force, max_size)?;
     // Non-blocking, in case a pipe was swapped in since the check: opening
@@ -325,6 +332,7 @@ pub fn store_attachment(
         original_path: source.to_string_lossy().into_owned(),
         stored_as: format!("{ATTACHMENTS_DIR}/{name}"),
         size_bytes,
+        by,
     };
     Ok((kind, dest_path))
 }
@@ -490,6 +498,7 @@ mod tests {
                 original_path,
                 stored_as,
                 size_bytes,
+                by: None,
             } => (original_path, stored_as, *size_bytes),
             other => panic!("{other:?}"),
         }
@@ -502,8 +511,8 @@ mod tests {
         fs::write(&source, b"\x89PNG\0data").unwrap();
         fs::set_permissions(&source, fs::Permissions::from_mode(0o600)).unwrap();
 
-        let (first, copy) = store_attachment(&f.session, &source, false, 1024).unwrap();
-        let (second, _) = store_attachment(&f.session, &source, false, 1024).unwrap();
+        let (first, copy) = store_attachment(&f.session, &source, false, 1024, None).unwrap();
+        let (second, _) = store_attachment(&f.session, &source, false, 1024, None).unwrap();
         assert_eq!(
             stored(&first),
             (source.to_str().unwrap(), "attachments/scope.png", 9)
@@ -522,7 +531,7 @@ mod tests {
         let f = fixture();
         let source = f.work.join("log.txt");
         fs::write(&source, b"all of it").unwrap();
-        let (kind, copy) = store_attachment(&f.session, &source, false, u64::MAX).unwrap();
+        let (kind, copy) = store_attachment(&f.session, &source, false, u64::MAX, None).unwrap();
         assert_eq!(stored(&kind).2, 9);
         assert_eq!(fs::read(copy).unwrap(), b"all of it");
     }
@@ -531,7 +540,7 @@ mod tests {
     fn folders_devices_big_and_sensitive_files_are_refused() {
         let f = fixture();
         let refuse = |path: &Path, force: bool, max: u64, what: &str| {
-            let err = store_attachment(&f.session, path, force, max).unwrap_err();
+            let err = store_attachment(&f.session, path, force, max, None).unwrap_err();
             let err = format!("{err:#}");
             assert!(err.contains(what), "{path:?}: {err}");
         };
@@ -562,7 +571,7 @@ mod tests {
         std::os::unix::fs::symlink(&key, &link).unwrap();
         refuse(&link, false, 1024, "--force");
 
-        let (kind, _) = store_attachment(&f.session, &key, true, 1024).unwrap();
+        let (kind, _) = store_attachment(&f.session, &key, true, 1024, None).unwrap();
         assert_eq!(stored(&kind).1, "attachments/id_ed25519");
     }
 
@@ -574,21 +583,36 @@ mod tests {
                 path: "relative.txt".into(),
                 force: false,
                 max_size: 10,
+                by: None,
             },
             &f.session,
         )
         .unwrap_err();
         assert!(err.to_string().contains("absolute"), "{err}");
-        let err = prepare(Request::Note { text: "\n".into() }, &f.session).unwrap_err();
+        let err = prepare(
+            Request::Note {
+                text: "\n".into(),
+                by: None,
+            },
+            &f.session,
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("empty"), "{err}");
         let (kind, copy) = prepare(
             Request::Note {
                 text: "hi\n".into(),
+                by: None,
             },
             &f.session,
         )
         .unwrap();
-        assert_eq!(kind, EventKind::Note { text: "hi".into() });
+        assert_eq!(
+            kind,
+            EventKind::Note {
+                text: "hi".into(),
+                by: None
+            }
+        );
         assert!(copy.is_none());
     }
 

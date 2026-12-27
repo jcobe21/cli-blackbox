@@ -270,20 +270,23 @@ fn timeline(md: &mut String, session: &Session, local: UtcOffset) {
                 result(c),
                 table_cell(&format!("{}{}", ai(c), code(&short(&c.cmd))))
             ),
-            Entry::Note { at, text } => writeln!(
+            Entry::Note { at, text, by } => writeln!(
                 md,
-                "|  | {} |  | note | {} |",
+                "|  | {} |  | note | {}{} |",
                 clock(*at, local),
+                agent_mark(by.as_deref()),
                 table_cell(&short(text))
             ),
             Entry::Attachment {
                 at,
                 original_path,
                 stored_as,
+                by,
             } => writeln!(
                 md,
-                "|  | {} |  | attached | {}, saved as {} |",
+                "|  | {} |  | attached | {}{}, saved as {} |",
                 clock(*at, local),
+                agent_mark(by.as_deref()),
                 table_cell(&code(original_path)),
                 table_cell(&code(stored_as))
             ),
@@ -715,6 +718,14 @@ fn ai(c: &Command) -> &'static str {
     }
 }
 
+/// `**AI** (Claude Code) ` before a note or attachment an AI agent added.
+fn agent_mark(by: Option<&str>) -> String {
+    match by {
+        Some(name) => format!("**AI** ({}) ", table_cell(name)),
+        None => String::new(),
+    }
+}
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
@@ -936,6 +947,7 @@ mod tests {
                 Entry::Note {
                     at: at(98),
                     text: "clk missing in the testbench".into(),
+                    by: None,
                 },
                 Entry::Command(nano),
                 Entry::Command(sim),
@@ -944,6 +956,7 @@ mod tests {
                     at: at(420),
                     original_path: "/home/user/fpga/wave.png".into(),
                     stored_as: "attachments/wave.png".into(),
+                    by: None,
                 },
                 Entry::Command(ping),
                 Entry::Command(tail),
@@ -1043,6 +1056,7 @@ mod tests {
                 Entry::Note {
                     at: edge,
                     text: "n".into(),
+                    by: None,
                 },
             ],
             warnings: Vec::new(),
@@ -1055,6 +1069,56 @@ mod tests {
         assert!(render(&session, east).contains("23:59:59"));
         let mut out = Vec::new();
         crate::view::show(&mut out, &session, Default::default(), east).unwrap();
+    }
+
+    #[test]
+    fn notes_and_files_from_an_agent_are_marked_ai() {
+        let session = Session {
+            id: "20261021-160000-ai".into(),
+            dir: PathBuf::from("/data/sessions/20261021-160000-ai"),
+            meta: meta(false),
+            entries: vec![
+                Entry::Note {
+                    at: at(1),
+                    text: "mine".into(),
+                    by: None,
+                },
+                Entry::Note {
+                    at: at(2),
+                    text: "root cause: the cable".into(),
+                    by: Some("Claude Code".into()),
+                },
+                Entry::Attachment {
+                    at: at(3),
+                    original_path: "/tmp/log.txt".into(),
+                    stored_as: "attachments/log.txt".into(),
+                    by: Some("Claude Code".into()),
+                },
+            ],
+            warnings: Vec::new(),
+            skipped_lines: Vec::new(),
+            redaction: nothing_found(),
+        };
+        let md = render(&session, UtcOffset::UTC);
+        assert!(md.contains("| note | mine |"), "{md}");
+        assert!(
+            md.contains("| note | **AI** (Claude Code) root cause: the cable |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| attached | **AI** (Claude Code) `/tmp/log.txt`"),
+            "{md}"
+        );
+
+        let mut out = Vec::new();
+        crate::view::show(&mut out, &session, Default::default(), UtcOffset::UTC).unwrap();
+        let shown = String::from_utf8(out).unwrap();
+        assert!(shown.contains("📝 mine"), "{shown}");
+        assert!(shown.contains("📝 AI (Claude Code) root cause"), "{shown}");
+        assert!(
+            shown.contains("📎 AI (Claude Code) attachments/log.txt"),
+            "{shown}"
+        );
     }
 
     #[test]
@@ -1258,6 +1322,7 @@ mod tests {
                 Entry::Note {
                     at: at(25),
                     text: format!("old slack bot token was {}", p.slack),
+                    by: None,
                 },
                 Entry::Command(creds),
                 Entry::Command(curl),
@@ -1284,6 +1349,7 @@ mod tests {
                 at: at(5),
                 original_path: format!("/home/user/{}.txt", p.github),
                 stored_as: format!("attachments/{}.txt", p.github),
+                by: None,
             }],
             warnings: Vec::new(),
             skipped_lines: Vec::new(),

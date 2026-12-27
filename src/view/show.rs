@@ -69,6 +69,15 @@ fn stamp(p: Paint, at: Timestamp, start: Timestamp) -> String {
 }
 
 /// Status text and the colour to draw it in.
+/// `AI (Claude Code) ` before a note or attachment an AI agent added, so it
+/// never reads as the user's; nothing for the user's own.
+fn agent_mark(p: Paint, by: Option<&str>) -> String {
+    match by {
+        Some(name) => format!("{}({}) ", p.bold("AI "), escape_controls(name)),
+        None => String::new(),
+    }
+}
+
 fn status(c: &Command) -> (String, fn(Paint, &str) -> String) {
     if c.background() {
         ("bg".into(), Paint::yellow)
@@ -244,13 +253,17 @@ pub fn show(
                     }
                 }
             }
-            Entry::Note { at, text } if !opts.failed => {
+            Entry::Note { at, text, by } if !opts.failed => {
                 let text = escape_controls_keep_lines(text);
-                writeln!(out, "{}  📝 {text}", stamp(p, *at, start))?;
+                let by = agent_mark(p, by.as_deref());
+                writeln!(out, "{}  📝 {by}{text}", stamp(p, *at, start))?;
             }
-            Entry::Attachment { at, stored_as, .. } if !opts.failed => {
+            Entry::Attachment {
+                at, stored_as, by, ..
+            } if !opts.failed => {
                 let name = escape_controls(stored_as);
-                writeln!(out, "{}  📎 {name}", stamp(p, *at, start))?;
+                let by = agent_mark(p, by.as_deref());
+                writeln!(out, "{}  📎 {by}{name}", stamp(p, *at, start))?;
             }
             _ => {}
         }
@@ -435,12 +448,14 @@ mod tests {
             Entry::Note {
                 at: at(97),
                 text: "clk was renamed in the new top".into(),
+                by: None,
             },
             Entry::Command(nano),
             Entry::Attachment {
                 at: at(170),
                 original_path: "/home/user/scope.png".into(),
                 stored_as: "attachments/scope.png".into(),
+                by: None,
             },
             Entry::Command(sleep),
         ];
@@ -527,11 +542,13 @@ mod tests {
                 Entry::Note {
                     at: at(3),
                     text: "ring\x07 the\r\x1b]0;title\x1b\\ bell\nsecond line".into(),
+                    by: None,
                 },
                 Entry::Attachment {
                     at: at(4),
                     original_path: "/home/user/a\x1bb.png".into(),
                     stored_as: "attachments/a\x1bb\u{9b}.png".into(),
+                    by: None,
                 },
             ],
             true,

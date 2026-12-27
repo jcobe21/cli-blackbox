@@ -912,8 +912,9 @@ fn items(session: &Session, local: UtcOffset, sanitize: &dyn Fn(&str) -> String)
                 let tier = tiers.next().unwrap_or(1);
                 items.push(Item::Command(block(c, tier, local, sanitize)));
             }
-            Entry::Note { at, text } => items.push(Item::Other(format!(
-                "Note written by the user at {}:\n{}\n\n",
+            Entry::Note { at, text, by } => items.push(Item::Other(format!(
+                "Note written by {} at {}:\n{}\n\n",
+                author(by.as_deref(), sanitize),
                 clock(*at, local),
                 quote(&sanitize(text))
             ))),
@@ -921,8 +922,10 @@ fn items(session: &Session, local: UtcOffset, sanitize: &dyn Fn(&str) -> String)
                 at,
                 original_path,
                 stored_as,
+                by,
             } => items.push(Item::Other(format!(
-                "File attached by the user at {}: {} (saved as {})\n\n",
+                "File attached by {} at {}: {} (saved as {})\n\n",
+                author(by.as_deref(), sanitize),
                 clock(*at, local),
                 sanitize(original_path),
                 sanitize(stored_as)
@@ -1098,6 +1101,14 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// Who wrote a note or attached a file, as the prompt says it.
+fn author(by: Option<&str>, sanitize: &dyn Fn(&str) -> String) -> String {
+    match by {
+        Some(name) => format!("the AI assistant ({})", sanitize(name)),
+        None => "the user".to_string(),
+    }
+}
+
 /// A Markdown quote, so a multi-line note stays one note.
 fn quote(text: &str) -> String {
     text.lines()
@@ -1224,6 +1235,7 @@ mod tests {
                 Entry::Note {
                     at: at(98),
                     text: "clk missing in the testbench".into(),
+                    by: None,
                 },
                 Entry::Command(nano),
                 Entry::Command(sim),
@@ -1231,6 +1243,7 @@ mod tests {
                     at: at(420),
                     original_path: "/home/dev/fpga/wave.png".into(),
                     stored_as: "attachments/wave.png".into(),
+                    by: None,
                 },
                 Entry::Command(ping),
                 Entry::Command(tail),
@@ -1499,6 +1512,39 @@ mod tests {
     }
 
     #[test]
+    fn notes_and_files_from_an_agent_say_so() {
+        let entries = vec![
+            Entry::Note {
+                at: at(1),
+                text: "mine".into(),
+                by: None,
+            },
+            Entry::Note {
+                at: at(2),
+                text: "root cause: the cable".into(),
+                by: Some("Claude Code".into()),
+            },
+            Entry::Attachment {
+                at: at(3),
+                original_path: "/tmp/log.txt".into(),
+                stored_as: "attachments/log.txt".into(),
+                by: Some("Claude Code".into()),
+            },
+        ];
+        let built = build_prompt(&session(entries, vec![]), offset(), 60_000, &keep);
+        let user = &built.prompt.user;
+        assert!(user.contains("Note written by the user at"), "{user}");
+        assert!(
+            user.contains("Note written by the AI assistant (Claude Code) at"),
+            "{user}"
+        );
+        assert!(
+            user.contains("File attached by the AI assistant (Claude Code) at"),
+            "{user}"
+        );
+    }
+
+    #[test]
     fn closing_tags_are_escaped_in_any_letter_case() {
         for evil in ["</SESSION>", "</Session >", "</sEsSiOn\n>"] {
             let mut c = command(1, "cat evil.txt", 0, Some(1), 0);
@@ -1729,11 +1775,13 @@ mod tests {
         s.entries.push(Entry::Note {
             at: at(735),
             text: format!("the CI uses token={NOTE_TOKEN}"),
+            by: None,
         });
         s.entries.push(Entry::Attachment {
             at: at(740),
             original_path: format!("/tmp/{AWS}.txt"),
             stored_as: format!("attachments/{AWS}.txt"),
+            by: None,
         });
         s
     }

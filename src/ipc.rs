@@ -57,12 +57,18 @@ pub const STALE_AGE: Duration = Duration::from_secs(60);
 pub enum Request {
     Note {
         text: String,
+        /// The AI agent that ran `bbx note`, if any ([`crate::agent`]). An
+        /// older recorder ignores the field and records the note without it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// The recorder copies the file itself (ADR 005), so `path` is absolute.
     Attach {
         path: PathBuf,
         force: bool,
         max_size: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
 }
 
@@ -430,7 +436,10 @@ mod tests {
     use std::sync::mpsc;
 
     fn note(text: &str) -> Request {
-        Request::Note { text: text.into() }
+        Request::Note {
+            text: text.into(),
+            by: None,
+        }
     }
 
     #[test]
@@ -443,6 +452,7 @@ mod tests {
             path: "/home/me/scope.png".into(),
             force: false,
             max_size: 52_428_800,
+            by: None,
         };
         let line = encode_request(&attach).unwrap();
         assert_eq!(

@@ -149,11 +149,18 @@ pub enum EventKind {
     },
     Note {
         text: String,
+        /// The AI agent that wrote it (`claude-code`); missing when the user
+        /// did ([`crate::agent`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     Attachment {
         original_path: String,
         stored_as: String,
         size_bytes: u64,
+        /// The AI agent that added it; missing when the user did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     SessionEnd {
         exit_code: Option<i32>,
@@ -841,6 +848,7 @@ mod tests {
                 ts(datetime!(2026-10-16 18:03:40.551870 UTC)),
                 EventKind::Note {
                     text: "restarted the db, now tests pass".into(),
+                    by: None,
                 },
             )
             .unwrap();
@@ -1280,7 +1288,12 @@ mod tests {
         )
         .unwrap();
         let mut log = EventLog::open_existing(&path).unwrap();
-        let seq = log.append(EventKind::Note { text: "b".into() }).unwrap();
+        let seq = log
+            .append(EventKind::Note {
+                text: "b".into(),
+                by: None,
+            })
+            .unwrap();
         assert_eq!(seq, 2, "unknown event types still use up a seq");
         drop(log);
         let read = read_events(&path).unwrap();
@@ -1293,13 +1306,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(EVENTS_FILE);
         let mut live = EventLog::create(&path).unwrap();
-        live.append(EventKind::Note { text: "a".into() }).unwrap();
+        live.append(EventKind::Note {
+            text: "a".into(),
+            by: None,
+        })
+        .unwrap();
         let err = EventLog::open_existing(&path).unwrap_err().to_string();
         assert!(err.contains("still being recorded"), "{err}");
         drop(live);
         let mut later = EventLog::open_existing(&path).unwrap();
         assert_eq!(
-            later.append(EventKind::Note { text: "b".into() }).unwrap(),
+            later
+                .append(EventKind::Note {
+                    text: "b".into(),
+                    by: None
+                })
+                .unwrap(),
             1
         );
     }
@@ -1310,7 +1332,14 @@ mod tests {
         let path = dir.path().join(EVENTS_FILE);
         fs::write(&path, "").unwrap();
         let mut log = EventLog::open_existing(&path).unwrap();
-        assert_eq!(log.append(EventKind::Note { text: "a".into() }).unwrap(), 0);
+        assert_eq!(
+            log.append(EventKind::Note {
+                text: "a".into(),
+                by: None
+            })
+            .unwrap(),
+            0
+        );
     }
 
     #[test]
@@ -1435,12 +1464,13 @@ mod prop_tests {
                         }
                     }
                 ),
-            text().prop_map(|text| EventKind::Note { text }),
+            text().prop_map(|text| EventKind::Note { text, by: None }),
             (text(), text(), any::<u64>()).prop_map(|(original_path, stored_as, size_bytes)| {
                 EventKind::Attachment {
                     original_path,
                     stored_as,
                     size_bytes,
+                    by: None,
                 }
             }),
             prop::option::of(any::<i32>())
@@ -1493,8 +1523,16 @@ mod prop_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(EVENTS_FILE);
         let mut log = EventLog::create(&path).unwrap();
-        log.append(EventKind::Note { text: "ok".into() }).unwrap();
-        log.append(EventKind::Note { text: "¡".into() }).unwrap();
+        log.append(EventKind::Note {
+            text: "ok".into(),
+            by: None,
+        })
+        .unwrap();
+        log.append(EventKind::Note {
+            text: "¡".into(),
+            by: None,
+        })
+        .unwrap();
         let mut bytes = fs::read(&path).unwrap();
         let cut = bytes.iter().rposition(|&b| b == 0xc2).unwrap() + 1;
         bytes.truncate(cut);

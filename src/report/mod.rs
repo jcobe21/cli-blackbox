@@ -82,11 +82,15 @@ pub enum Entry {
     Note {
         at: Timestamp,
         text: String,
+        /// Display name of the AI agent that wrote it; `None`: the user.
+        by: Option<String>,
     },
     Attachment {
         at: Timestamp,
         original_path: String,
         stored_as: String,
+        /// Display name of the AI agent that added it; `None`: the user.
+        by: Option<String>,
     },
 }
 
@@ -130,10 +134,7 @@ pub struct Assistant {
 impl Assistant {
     /// The name to show for an `assistant_command`'s `source`.
     pub fn name_of(source: &str) -> String {
-        match source {
-            crate::import::CLAUDE_CODE => "Claude Code".to_string(),
-            other => other.to_string(),
-        }
+        crate::agent::display_name(source)
     }
 }
 
@@ -486,18 +487,21 @@ pub fn load_with(session: &SessionDir, lenient: bool) -> Result<Session> {
                     by: By::User,
                 }));
             }
-            EventKind::Note { text } => entries.push(Entry::Note {
+            EventKind::Note { text, by } => entries.push(Entry::Note {
                 at: event.ts,
                 text: text.clone(),
+                by: by.as_deref().map(crate::agent::display_name),
             }),
             EventKind::Attachment {
                 original_path,
                 stored_as,
+                by,
                 ..
             } => entries.push(Entry::Attachment {
                 at: event.ts,
                 original_path: original_path.clone(),
                 stored_as: stored_as.clone(),
+                by: by.as_deref().map(crate::agent::display_name),
             }),
             EventKind::AssistantCommand(a) => assistant.push(Command {
                 number: 0,
@@ -1120,6 +1124,7 @@ mod tests {
             at(2, 0),
             EventKind::Note {
                 text: "asked the assistant to look at the testbench".into(),
+                by: None,
             },
         )
         .unwrap();

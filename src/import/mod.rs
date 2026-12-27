@@ -402,6 +402,7 @@ mod tests {
             last,
             EventKind::Note {
                 text: "last thing recorded".into(),
+                by: None,
             },
         )
         .unwrap();

@@ -20,6 +20,16 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// Variables AI agents set in their shells. `bbx note` reads them to mark
+/// an agent's notes (src/agent.rs); removed so a test run from an agent's
+/// shell records what it would from the user's.
+const AGENT_VARS: [&str; 5] = [
+    "AI_AGENT",
+    "CLAUDECODE",
+    "GEMINI_CLI",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+];
 
 /// The shells bbx records.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +191,9 @@ impl Recorded {
         cmd.env_remove("BBX_SESSION_ID");
         cmd.env_remove("BBX_SESSION_SOCKET");
         cmd.env_remove("PROMPT_COMMAND");
+        for var in AGENT_VARS {
+            cmd.env_remove(var);
+        }
         for (key, value) in env {
             cmd.env(key, value);
         }
@@ -235,6 +248,9 @@ impl Recorded {
             .env("XDG_RUNTIME_DIR", self.tmp.path())
             .env_remove("BBX_SESSION_ID")
             .env_remove("BBX_SESSION_SOCKET");
+        for var in AGENT_VARS {
+            cmd.env_remove(var);
+        }
         cmd
     }
 
@@ -1242,6 +1258,8 @@ fn notes_and_attachments_are_logged_in_order_with_the_commands_in(shell: Shell) 
     assert!(s.output_of(&folder).contains("is a folder"), "{folder:#}");
     let empty = run(&mut s, "bbx note ''");
     assert_eq!(empty["exit_code"], 1);
+    // As run by an AI agent's shell tool: the note says so.
+    run(&mut s, "CLAUDECODE=1 bbx note checked the logs");
     run(&mut s, "echo after");
     s.type_line("exit");
     assert_eq!(s.wait_for_exit(), 0);
@@ -1277,13 +1295,25 @@ fn notes_and_attachments_are_logged_in_order_with_the_commands_in(shell: Shell) 
             "bbx attach .ssh/id_ed25519",
             "bbx attach .ssh",
             "bbx note ''",
+            "note: checked the logs",
+            "CLAUDECODE=1 bbx note checked the logs",
             "echo after",
             "exit",
             "end",
         ]
     );
 
+    let by: Vec<&Value> = of_type(&events, "note")
+        .into_iter()
+        .map(|n| &n["by"])
+        .collect();
+    assert_eq!(
+        by,
+        [&Value::Null, &Value::Null, &Value::from("claude-code")]
+    );
+
     let attachments = of_type(&events, "attachment");
+    assert!(attachments.iter().all(|a| a.get("by").is_none()));
     let original = home.join("scope.png").display().to_string();
     assert_eq!(attachments[0]["original_path"], original.as_str());
     assert_eq!(attachments[1]["original_path"], original.as_str());
@@ -1343,6 +1373,7 @@ fn notes_can_be_added_after_the_session_ends() {
     fs::write(s.tmp.path().join("home/log.txt"), "boot ok\n").unwrap();
     s.outside()
         .args(["attach", "--session", &id, "log.txt"])
+        .env("AI_AGENT", "gemini-cli_0-9")
         .assert()
         .success()
         .stderr(predicates::str::contains("attachments/log.txt"));
@@ -1359,8 +1390,10 @@ fn notes_can_be_added_after_the_session_ends() {
     assert_eq!(note["type"], "note");
     assert_eq!(note["text"], "root cause: loose cable");
     assert_eq!(note["seq"], before as u64);
+    assert!(note.get("by").is_none());
     assert_eq!(attachment["type"], "attachment");
     assert_eq!(attachment["seq"], before as u64 + 1);
+    assert_eq!(attachment["by"], "gemini-cli");
     let dir = s.session_dir().unwrap();
     assert_eq!(
         fs::read_to_string(dir.join("attachments/log.txt")).unwrap(),

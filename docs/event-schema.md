@@ -84,6 +84,7 @@ during a session, or by `bbx note --session` after it (then it comes after
 | Field  | Type   | Meaning                      |
 |--------|--------|------------------------------|
 | `text` | string | Text passed to `bbx note` (words joined by spaces, or stdin). Never empty; trailing newlines removed; may contain newlines; at most 64 KiB. |
+| `by`   | string | Optional. The AI agent that ran `bbx note`, e.g. `claude-code`; missing when the user did. Detected from the variables agents set in their shells (`AI_AGENT`, `CLAUDECODE`, `GEMINI_CLI`, `CODEX_SANDBOX`): a label for honest agents, not proof. Lowercase letters, digits and `-`, at most 40. |
 
 ### `attachment`
 Written by `bbx attach` once the copy is complete, so `stored_as` always exists
@@ -94,6 +95,7 @@ when the event does. Like `note`, it can come after `session_end` (`--session`).
 | `original_path` | string  | Absolute path of the file the user attached (as given, symlinks not resolved). |
 | `stored_as`     | string  | Path relative to the session dir, e.g. `attachments/scope.png` (see [session-layout.md](session-layout.md#attachments)). |
 | `size_bytes`    | integer | Size of the copied file.                                 |
+| `by`            | string  | Optional. The AI agent that ran `bbx attach`; same rules as on `note`. |
 
 ### `session_end`
 The last event of the recording itself: always written when a session ends
@@ -161,6 +163,9 @@ terminal, so it is inline (`output_text`), not a range of `output.raw`.
 - 2026-12-04: new event type `assistant_command` (`bbx import`, ADR 009).
   Additive: `schema_version` stays `1`; bbx 0.1.0 skips it with its "written by
   a newer bbx" warning.
+- 2026-12-27: optional `by` on `note` and `attachment` (the AI agent that added
+  it). Additive: `schema_version` stays `1`; older readers ignore it, and an
+  older recorder receiving it over its socket records the note without it.
 
 ## Possible additions
 

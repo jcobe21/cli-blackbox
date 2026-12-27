@@ -15,6 +15,7 @@ macro_rules! say {
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod agent;
 mod annotate;
 mod cli;
 mod files;
