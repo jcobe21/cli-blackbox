@@ -33,10 +33,13 @@ pub fn detect_from(env: impl Fn(&str) -> Option<String>) -> Option<String> {
         ("CODEX_SANDBOX", "codex"),
         ("CODEX_SANDBOX_NETWORK_DISABLED", "codex"),
     ];
-    known
+    let named = known
         .iter()
         .find(|(var, _)| set(var))
-        .map(|(_, label)| (*label).to_string())
+        .map(|(_, label)| (*label).to_string());
+    // An `AI_AGENT` with nothing usable in it (`_`, an escape sequence)
+    // still says an agent is here: `bbx share` must refuse it.
+    named.or_else(|| set("AI_AGENT").then(|| UNKNOWN.to_string()))
 }
 
 /// The label to store for `raw`: its leading run of letters, digits and
@@ -111,6 +114,11 @@ mod tests {
         // Nothing usable in AI_AGENT: fall back to the other variables.
         let junk = env(&[("AI_AGENT", "_!"), ("CLAUDECODE", "1")]);
         assert_eq!(detect_from(junk).as_deref(), Some("claude-code"));
+        // Nor in the others: still an agent, just without a name.
+        for value in ["_", "-", "\x1b[0m", " "] {
+            let junk = env(&[("AI_AGENT", value)]);
+            assert_eq!(detect_from(junk).as_deref(), Some("unnamed"), "{value:?}");
+        }
     }
 
     #[test]
